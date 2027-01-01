@@ -551,7 +551,18 @@ export async function computeLiveDeliveryQuote(params: {
       etaLabel: params.settings.delivery.ownDeliveryEtaLabel || 'Same Day (2–6 Hours)',
       source: 'store_rule',
       available: true,
-      note: 'Direct local dispatch by store rider.',
+      note: 'Direct local dispatch by store rider (Cash on Delivery).',
+    });
+  } else if (params.settings.couriers.enableOwnRider) {
+    courierOptions.push({
+      provider: 'own_rider',
+      label: 'Store Managed Delivery (COD)',
+      deliveryChargeBdt: feeBdt,
+      codChargeBdt: 0,
+      etaLabel: estimate.etaLabel,
+      source: 'store_rule',
+      available: true,
+      note: 'Dispatched directly by FS Global Mart fulfillment team with Cash on Delivery.',
     });
   }
 

@@ -616,8 +616,8 @@ const productUpsertSchema = z.object({
   slug: z.string().trim().min(2).max(140),
   titleEn: z.string().trim().min(2).max(200),
   titleBn: z.string().trim().min(2).max(200),
-  shortDescEn: z.string().trim().min(2).max(500),
-  shortDescBn: z.string().trim().min(2).max(500),
+  shortDescEn: z.string().trim().max(500).default(''),
+  shortDescBn: z.string().trim().max(500).default(''),
   descriptionEn: z.string().trim().min(2).max(5000),
   descriptionBn: z.string().trim().min(2).max(5000),
   categoryId: z.string().min(1),
@@ -640,7 +640,7 @@ const productUpsertSchema = z.object({
   media: z
     .array(
       z.object({
-        url: z.string().url(),
+        url: z.string().min(1).refine((v) => v.startsWith('http://') || v.startsWith('https://') || v.startsWith('/'), 'Valid URL or path required'),
         altText: z.string().max(200).optional(),
         sortOrder: z.number().int().min(0).default(0),
         isPrimary: z.boolean().default(false),
@@ -782,26 +782,23 @@ router.patch(
             ...(b.slug !== undefined ? { slug: b.slug.toLowerCase().replace(/[^a-z0-9-]+/g, '-') } : {}),
             ...(b.titleEn !== undefined ? { titleEn: b.titleEn } : {}),
             ...(b.titleBn !== undefined ? { titleBn: b.titleBn } : {}),
-            ...(b.shortDescEn !== undefined ? { shortDescEn: b.shortDescEn } : {}),
-            ...(b.shortDescBn !== undefined ? { shortDescBn: b.shortDescBn } : {}),
             ...(b.descriptionEn !== undefined ? { descriptionEn: b.descriptionEn } : {}),
             ...(b.descriptionBn !== undefined ? { descriptionBn: b.descriptionBn } : {}),
             ...(b.categoryId !== undefined ? { categoryId: b.categoryId } : {}),
             ...(b.subcategoryId !== undefined ? { subcategoryId: b.subcategoryId } : {}),
             ...(b.brandName !== undefined ? { brandName: b.brandName } : {}),
             ...(b.priceBdt !== undefined ? { priceBdt: b.priceBdt } : {}),
-            ...(b.compareAtPriceBdt !== undefined ? { compareAtPriceBdt: b.compareAtPriceBdt } : {}),
-            ...(b.costPriceBdt !== undefined ? { costPriceBdt: b.costPriceBdt } : {}),
+            ...(b.compareAtPriceBdt !== undefined ? { compareAtBdt: b.compareAtPriceBdt } : {}),
             ...(b.availability !== undefined ? { availability: b.availability } : {}),
-            ...(b.preOrderLeadDays !== undefined ? { preOrderLeadDays: b.preOrderLeadDays } : {}),
             ...(b.status !== undefined ? { status: b.status } : {}),
-            ...(b.featured !== undefined ? { featured: b.featured } : {}),
-            ...(b.trending !== undefined ? { trending: b.trending } : {}),
+            ...(b.featured !== undefined ? { isPremiumSeller: Boolean(b.featured) } : {}),
+            ...(b.trending !== undefined ? { isNew: Boolean(b.trending) } : {}),
             ...(b.flashSale !== undefined ? { flashSale: b.flashSale } : {}),
             ...(b.freeDelivery !== undefined ? { freeDelivery: b.freeDelivery } : {}),
             ...(b.visualPreset !== undefined ? { visualPreset: b.visualPreset } : {}),
             ...(b.banglishTokens !== undefined ? { banglishTokens: b.banglishTokens } : {}),
             ...(b.specs !== undefined ? { specs: b.specs } : {}),
+            ...(Array.isArray(b.media) && b.media[0]?.url ? { imageUrl: b.media[0].url } : {}),
             updatedAt: new Date(),
           })
           .where(eq(products.id, productId));
@@ -1061,7 +1058,7 @@ router.post(
       slug: z.string().trim().min(2).max(80),
       nameEn: z.string().trim().min(2).max(120),
       nameBn: z.string().trim().min(2).max(120),
-      imageUrl: z.string().url().optional().nullable(),
+      imageUrl: z.string().min(1).refine((v) => v.startsWith('http://') || v.startsWith('https://') || v.startsWith('/'), 'Valid URL or path required').optional().nullable(),
       visualPreset: z.string().default('fashion'),
       sortOrder: z.number().int().default(0),
     })
@@ -1177,7 +1174,7 @@ const heroSlideSchema = z.object({
   secondaryLabelEn: z.string().trim().max(80).default('Categories'),
   secondaryLabelBn: z.string().trim().max(80).default('ক্যাটাগরি'),
   secondaryPath: z.string().trim().max(180).default('/categories'),
-  imageUrl: z.string().url().optional().nullable(),
+  imageUrl: z.string().min(1).refine((v) => v.startsWith('http://') || v.startsWith('https://') || v.startsWith('/'), 'Valid URL or path required').optional().nullable(),
   bgTone: z.string().default('from-[#06718B] via-[#045C73] to-[#0B3C49]'),
   sortOrder: z.number().int().default(0),
   active: z.boolean().default(true),
@@ -1349,7 +1346,7 @@ router.patch(
         note: req.body.note,
         actor: req.admin!.email,
       });
-      res.json({ order: updated });
+      res.json({ order: updated.order, restocked: updated.restocked });
     } catch (err) {
       next(err);
     }
