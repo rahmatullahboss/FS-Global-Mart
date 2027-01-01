@@ -15,6 +15,8 @@
     "db:seed": "tsx server/db/seed-cli.ts",
     "search:reindex": "tsx server/scripts/reindex-meilisearch.ts",
     "admin:seed": "tsx server/scripts/seed-admin.ts",
+    "cf:dev": "npm run build && wrangler dev",
+    "cf:deploy": "npm run build && wrangler deploy",
     "test": "node --import tsx --test tests/*.test.ts src/shared/*.test.ts"
   },
   "dependencies": {
@@ -52,6 +54,7 @@
     "typescript": "^7.0.2"
   },
   "overrides": {
-    "tinyglobby": "0.2.15"
+    "tinyglobby": "0.2.15",
+    "iconv-lite": "^0.6.3"
   }
 }

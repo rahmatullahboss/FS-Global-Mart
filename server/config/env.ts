@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { getRequestContext } from '../runtime/context';
 
 const emptyToUndefined = <T extends z.ZodTypeAny>(schema: T) =>
   z.preprocess(
@@ -80,9 +81,8 @@ export type AppEnv = z.infer<typeof envSchema>;
 
 let cachedEnv: AppEnv | null = null;
 
-export function getEnv(): AppEnv {
-  if (cachedEnv) return cachedEnv;
-  const parsed = envSchema.safeParse(process.env);
+export function parseEnvRecord(raw: Record<string, unknown>): AppEnv {
+  const parsed = envSchema.safeParse(raw);
   if (!parsed.success) {
     const flat = z.flattenError(parsed.error);
     const details = Object.entries(flat.fieldErrors)
@@ -90,7 +90,14 @@ export function getEnv(): AppEnv {
       .join('; ');
     throw new Error(`Invalid environment configuration: ${details}`);
   }
-  cachedEnv = parsed.data;
+  return parsed.data;
+}
+
+export function getEnv(): AppEnv {
+  const reqCtx = getRequestContext();
+  if (reqCtx) return reqCtx.env;
+  if (cachedEnv) return cachedEnv;
+  cachedEnv = parseEnvRecord(process.env as Record<string, unknown>);
   return cachedEnv;
 }
 

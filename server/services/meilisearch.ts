@@ -2,6 +2,7 @@ import { Meilisearch } from 'meilisearch';
 import { eq, isNull, asc } from 'drizzle-orm';
 import { getEnv, getMeiliConfig } from '../config/env';
 import { getDb } from '../db/client';
+import { getRequestContext } from '../runtime/context';
 import {
   categories,
   domainEventsOutbox,
@@ -69,7 +70,34 @@ let cachedHost: string | undefined;
 
 export function getMeilisearchClient(): Meilisearch | null {
   const cfg = getMeiliConfig();
+  const reqCtx = getRequestContext();
+
+  // Cloudflare Workers VPC Service binding (never cache I/O client across requests)
+  if (reqCtx?.meiliVpc) {
+    const vpc = reqCtx.meiliVpc;
+    const host = cfg.host || 'http://meili.internal:7700';
+    return new Meilisearch({
+      host,
+      ...(cfg.key ? { apiKey: cfg.key } : {}),
+      httpClient: async (input, init) => {
+        const res = await vpc.fetch(input, init);
+        const text = await res.text();
+        if (!res.ok) {
+          throw new Error(`Meilisearch VPC HTTP ${res.status}: ${text}`);
+        }
+        return text ? JSON.parse(text) : undefined;
+      },
+    });
+  }
+
   if (!cfg.host) return null;
+  if (reqCtx?.runtime === 'cloudflare-workers') {
+    return new Meilisearch({
+      host: cfg.host,
+      ...(cfg.key ? { apiKey: cfg.key } : {}),
+    });
+  }
+
   if (cachedClient && cachedHost === cfg.host) return cachedClient;
 
   const clientOpts: ConstructorParameters<typeof Meilisearch>[0] = {

@@ -2,13 +2,33 @@ import { Pool, type PoolClient } from 'pg';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import * as schema from './schema';
 import { getEnv } from '../config/env';
+import { getRequestContext } from '../runtime/context';
 
 export type Database = NodePgDatabase<typeof schema>;
 
 let poolInstance: Pool | null = null;
 let dbInstance: Database | null = null;
 
+/**
+ * Creates a fresh request-scoped Pool + Drizzle instance (used by Cloudflare Workers
+ * with Hyperdrive, since I/O objects cannot be shared across Worker requests).
+ */
+export function createRequestDb(connectionString: string, max = 5): { pool: Pool; db: Database } {
+  const pool = new Pool({
+    connectionString,
+    max,
+    idleTimeoutMillis: 5_000,
+    connectionTimeoutMillis: 10_000,
+  });
+  pool.on('error', (err) => {
+    console.error('[db] Request PostgreSQL pool error:', err);
+  });
+  return { pool, db: drizzle(pool, { schema }) };
+}
+
 export function getPool(): Pool {
+  const reqCtx = getRequestContext();
+  if (reqCtx) return reqCtx.pool;
   if (poolInstance) return poolInstance;
   const env = getEnv();
   poolInstance = new Pool({
@@ -24,6 +44,8 @@ export function getPool(): Pool {
 }
 
 export function getDb(): Database {
+  const reqCtx = getRequestContext();
+  if (reqCtx) return reqCtx.db;
   if (dbInstance) return dbInstance;
   dbInstance = drizzle(getPool(), { schema });
   return dbInstance;
