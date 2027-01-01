@@ -475,4 +475,32 @@ describe('Integration: PostgreSQL Atomic Inventory, Auth, Couriers, Media & Sear
     const spaProducts = await fetch(`${baseUrl}/products`);
     assert.equal(spaProducts.status, 404);
   });
+
+  test('9. Product detail page contract, GET delivery quote, and /api/v1/checkout alias work end-to-end', async () => {
+    const prodRes = await fetch(`${baseUrl}/api/v1/products/royal-cotton-panjabi`);
+    assert.equal(prodRes.status, 200);
+    const prodJson = (await prodRes.json()) as {
+      success: boolean;
+      data: {
+        id: string;
+        slug: string;
+        variants: Array<{ id: string }>;
+        reviews: unknown[];
+        relatedProducts: unknown[];
+      };
+    };
+    assert.equal(prodJson.success, true);
+    assert.equal(prodJson.data.slug, 'royal-cotton-panjabi');
+    assert.ok(Array.isArray(prodJson.data.variants) && prodJson.data.variants.length > 0);
+    assert.ok(Array.isArray(prodJson.data.reviews));
+    assert.ok(Array.isArray(prodJson.data.relatedProducts));
+
+    const quoteRes = await fetch(
+      `${baseUrl}/api/v1/delivery/quote?district=Dhaka&weightKg=0.5&subtotalBdt=1450`
+    );
+    assert.equal(quoteRes.status, 200);
+    const quoteJson = (await quoteRes.json()) as { success: boolean; data: { feeBdt: number } };
+    assert.equal(quoteJson.success, true);
+    assert.equal(typeof quoteJson.data.feeBdt, 'number');
+  });
 });

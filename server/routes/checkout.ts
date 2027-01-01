@@ -31,24 +31,28 @@ const deliveryQuoteSchema = z.object({
   pathaoZoneId: z.coerce.number().int().positive().optional(),
 });
 
-checkoutRouter.post(
-  '/delivery/quote',
-  validateBody(deliveryQuoteSchema),
-  asyncHandler(async (req, res) => {
-    const body = req.body as z.infer<typeof deliveryQuoteSchema>;
-    const settings = await getStoreSettings();
-    const quote = await computeLiveDeliveryQuote({
-      district: body.district,
-      weightKg: body.weightKg,
-      subtotalBdt: body.subtotalBdt,
-      freeDeliveryFlag: body.freeDeliveryFlag,
-      settings,
-      pathaoCityId: body.pathaoCityId,
-      pathaoZoneId: body.pathaoZoneId,
-    });
-    res.json(ok(quote));
-  })
-);
+const handleDeliveryQuote = asyncHandler(async (req, res) => {
+  const source = req.method === 'GET' ? req.query : req.body;
+  const parsed = deliveryQuoteSchema.safeParse(source);
+  if (!parsed.success) {
+    throw new AppError(400, 'VALIDATION_ERROR', 'Valid district is required for delivery quote.');
+  }
+  const body = parsed.data;
+  const settings = await getStoreSettings();
+  const quote = await computeLiveDeliveryQuote({
+    district: body.district,
+    weightKg: body.weightKg,
+    subtotalBdt: body.subtotalBdt,
+    freeDeliveryFlag: body.freeDeliveryFlag,
+    settings,
+    pathaoCityId: body.pathaoCityId,
+    pathaoZoneId: body.pathaoZoneId,
+  });
+  res.json(ok(quote));
+});
+
+checkoutRouter.get('/delivery/quote', handleDeliveryQuote);
+checkoutRouter.post('/delivery/quote', handleDeliveryQuote);
 
 const riskCheckSchema = z.object({
   phone: z.string().trim().min(10).max(20),
@@ -175,7 +179,7 @@ const createOrderSchema = z.object({
 });
 
 checkoutRouter.post(
-  '/orders',
+  ['/orders', '/checkout'],
   rateLimit({ keyPrefix: 'order-create', maxRequests: 15, windowSeconds: 300 }),
   rejectHoneypot,
   verifyTurnstile,
@@ -208,7 +212,12 @@ checkoutRouter.post(
 
     res.status(idempotentReplay ? 200 : 201).json(
       ok({
-        order: toPublicOrderTracking(order),
+        order: {
+          ...toPublicOrderTracking(order),
+          phone: order.phone,
+          address: order.address,
+          paymentGatewayNote: order.paymentGatewayNote,
+        },
         idempotentReplay,
       })
     );

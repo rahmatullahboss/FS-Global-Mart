@@ -89,9 +89,11 @@ export async function seedDatabase(): Promise<{
   }
 
   // 3. Brands & Products + Variants + Media + Combo Tiers + Reviews
+  // Only seed curated demo products that have real studio photography (no imageless dummy placeholders)
+  const curatedProducts = INITIAL_PRODUCTS.filter((p) => Boolean(p.imageUrl));
   const brandIdBySlug = new Map<string, string>();
 
-  for (const prod of INITIAL_PRODUCTS) {
+  for (const prod of curatedProducts) {
     const brandSlug = slugify(prod.brand);
     let brandId = brandIdBySlug.get(brandSlug);
     if (!brandId) {
@@ -275,7 +277,7 @@ export async function seedDatabase(): Promise<{
 
   return {
     categoriesSeeded: INITIAL_CATEGORIES.length,
-    productsSeeded: INITIAL_PRODUCTS.length,
+    productsSeeded: curatedProducts.length,
     couponsSeeded: INITIAL_COUPONS.length,
   };
 }

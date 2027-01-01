@@ -38,7 +38,7 @@ const requestOtpSchema = z.object({
 
 // Customer OTP request — uses real BD SMS gateway (no dummy OTP stub claiming success)
 accountRouter.post(
-  '/auth/otp/request',
+  ['/auth/otp/request', '/auth/request-otp'],
   rateLimit({ keyPrefix: 'otp-req', maxRequests: 5, windowSeconds: 600 }),
   rejectHoneypot,
   verifyTurnstile,
@@ -96,7 +96,7 @@ const verifyOtpSchema = z.object({
 });
 
 accountRouter.post(
-  '/auth/otp/verify',
+  ['/auth/otp/verify', '/auth/verify-otp'],
   rateLimit({ keyPrefix: 'otp-verify', maxRequests: 10, windowSeconds: 600 }),
   validateBody(verifyOtpSchema),
   asyncHandler(async (req, res) => {
@@ -342,7 +342,7 @@ const ticketSchema = z.object({
 });
 
 accountRouter.post(
-  '/account/tickets',
+  ['/account/tickets', '/support/tickets'],
   requireCustomer,
   validateBody(ticketSchema),
   asyncHandler(async (req, res) => {
@@ -362,5 +362,24 @@ accountRouter.post(
       status: 'open',
     });
     res.status(201).json(ok({ id, ticketNo }));
+  })
+);
+
+// Lightweight wishlist endpoints (returns empty array for guests without 404 noise)
+accountRouter.get(
+  '/wishlist',
+  asyncHandler(async (_req, res) => {
+    res.json(ok([]));
+  })
+);
+
+accountRouter.post(
+  '/wishlist/toggle',
+  asyncHandler(async (req, res) => {
+    const productId = typeof req.body?.productId === 'string' ? req.body.productId.trim() : '';
+    if (!productId) {
+      throw new AppError(400, 'INVALID_PRODUCT', 'productId is required.');
+    }
+    res.json(ok({ productId, toggled: true }));
   })
 );

@@ -43,7 +43,7 @@ export function OrderTrackingView({ initialQuery = '' }: OrderTrackingViewProps)
         setResult(null);
         return;
       }
-      const orderData = json?.data ?? json?.order ?? json;
+      const orderData = json?.data?.order ?? json?.data ?? json?.order ?? json;
       setResult(orderData as PublicOrderTrackingRecord);
     } catch {
       setErrorMsg('Network error looking up order. Please try again.');

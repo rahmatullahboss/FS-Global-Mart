@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { eq, sql } from 'drizzle-orm';
+import { and, desc, eq, ne, sql } from 'drizzle-orm';
 import crypto from 'node:crypto';
 import { getDb } from '../db/client';
 import { productReviews, products } from '../db/schema';
@@ -117,6 +117,10 @@ catalogRouter.get(
           items: result.items,
           facets: result.facets,
           engine: result.engine,
+          total: result.total,
+          page: result.page,
+          limit: result.limit,
+          hasMore: result.hasMore,
         },
         {
           total: result.total,
@@ -148,6 +152,10 @@ catalogRouter.get(
           items: result.items,
           facets: result.facets,
           engine: result.engine,
+          total: result.total,
+          page: result.page,
+          limit: result.limit,
+          hasMore: result.hasMore,
         },
         {
           total: result.total,
@@ -162,7 +170,23 @@ catalogRouter.get(
   })
 );
 
-// Single product detail by slug
+// Visual/keyword image search endpoint (matches filename & user hint against catalog)
+catalogRouter.post(
+  '/search/image',
+  asyncHandler(async (req, res) => {
+    const filename = typeof req.body?.filename === 'string' ? req.body.filename : '';
+    const hint = typeof req.body?.hint === 'string' ? req.body.hint : '';
+    const cleaned = `${hint} ${filename.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ')}`.trim();
+    const result = await queryProductsServerSide({
+      q: cleaned || undefined,
+      page: 1,
+      limit: 8,
+    });
+    res.json(ok(result.items));
+  })
+);
+
+// Single product detail by slug (includes reviews & relatedProducts)
 catalogRouter.get(
   '/products/:slug',
   asyncHandler(async (req, res) => {
@@ -172,11 +196,51 @@ catalogRouter.get(
     if (!product) {
       throw new AppError(404, 'PRODUCT_NOT_FOUND', 'Product not found.');
     }
-    sendCachedJson(req, res, ok({ product }), {
-      maxAgeSeconds: 30,
-      sMaxAgeSeconds: 120,
-      staleWhileRevalidateSeconds: 300,
-    });
+
+    const db = getDb();
+    const [reviewRows, relatedResult] = await Promise.all([
+      db
+        .select()
+        .from(productReviews)
+        .where(eq(productReviews.productId, product.id))
+        .orderBy(desc(productReviews.createdAt))
+        .limit(30),
+      queryProductsServerSide({
+        category: product.categorySlug,
+        page: 1,
+        limit: 5,
+      }),
+    ]);
+
+    const reviews = reviewRows.map((r) => ({
+      id: r.id,
+      productId: r.productId,
+      authorName: r.authorName,
+      rating: r.rating,
+      comment: r.comment,
+      verifiedPurchase: r.verifiedPurchase,
+      createdAt: r.createdAt.toISOString(),
+    }));
+
+    const relatedProducts = relatedResult.items
+      .filter((p) => p.id !== product.id)
+      .slice(0, 4);
+
+    sendCachedJson(
+      req,
+      res,
+      ok({
+        ...product,
+        reviews,
+        relatedProducts,
+        product,
+      }),
+      {
+        maxAgeSeconds: 30,
+        sMaxAgeSeconds: 120,
+        staleWhileRevalidateSeconds: 300,
+      }
+    );
   })
 );
 
