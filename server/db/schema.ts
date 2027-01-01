@@ -269,13 +269,20 @@ export const customers = pgTable(
   'customers',
   {
     id: text('id').primaryKey(),
-    phone: text('phone').notNull(),
+    phone: text('phone'),
     name: text('name').notNull().default('Valued Customer'),
-    email: text('email').notNull().default(''),
+    email: text('email'),
+    passwordHash: text('password_hash'),
+    googleSub: text('google_sub'),
+    avatarUrl: text('avatar_url'),
     walletBalanceBdt: integer('wallet_balance_bdt').notNull().default(0),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [uniqueIndex('customers_phone_uidx').on(t.phone)]
+  (t) => [
+    uniqueIndex('customers_phone_uidx').on(t.phone),
+    uniqueIndex('customers_email_uidx').on(t.email),
+    uniqueIndex('customers_google_sub_uidx').on(t.googleSub),
+  ]
 );
 
 // 14. Customer Addresses

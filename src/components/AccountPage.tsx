@@ -1,9 +1,13 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
+  Eye,
+  EyeOff,
   Headphones,
   LogOut,
+  Mail,
   MapPin,
   Package,
+  Phone,
   Trash2,
   User,
   Wallet,
@@ -18,6 +22,25 @@ import type {
   UserAccount,
 } from '../shared/types';
 
+declare global {
+  interface Window {
+    google?: {
+      accounts?: {
+        id?: {
+          initialize: (config: {
+            client_id: string;
+            callback: (response: { credential?: string }) => void;
+          }) => void;
+          renderButton: (
+            parent: HTMLElement,
+            options: Record<string, unknown>
+          ) => void;
+        };
+      };
+    };
+  }
+}
+
 interface AccountPageProps {
   tab: 'profile' | 'orders' | 'addresses' | 'support';
   user: UserAccount | null;
@@ -26,13 +49,18 @@ interface AccountPageProps {
 }
 
 export function AccountPage({ tab, user, onUserChange, onNavigate }: AccountPageProps) {
-  // OTP Login state
+  // Password & Google GIS Auth state
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [authMethod, setAuthMethod] = useState<'phone' | 'email'>('phone');
+  const [nameInput, setNameInput] = useState('');
   const [phoneInput, setPhoneInput] = useState('');
-  const [otpInput, setOtpInput] = useState('');
-  const [authStep, setAuthStep] = useState<'phone' | 'otp'>('phone');
+  const [emailInput, setEmailInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [googleClientId, setGoogleClientId] = useState<string | null>(null);
+  const googleBtnRef = useRef<HTMLDivElement | null>(null);
 
   // Account Data
   const [orders, setOrders] = useState<OrderRecord[]>([]);
@@ -41,6 +69,7 @@ export function AccountPage({ tab, user, onUserChange, onNavigate }: AccountPage
   // Profile form
   const [profileName, setProfileName] = useState(user?.name ?? '');
   const [profileEmail, setProfileEmail] = useState(user?.email ?? '');
+  const [profilePhone, setProfilePhone] = useState(user?.phone ?? '');
   const [profileMsg, setProfileMsg] = useState<string | null>(null);
 
   // Address form
@@ -72,67 +101,130 @@ export function AccountPage({ tab, user, onUserChange, onNavigate }: AccountPage
       setTickets(json.data.tickets);
       setProfileName(json.data.user.name);
       setProfileEmail(json.data.user.email);
+      setProfilePhone(json.data.user.phone);
       setAddrName(json.data.user.name);
       setAddrPhone(json.data.user.phone);
     }
   }, [user?.id]);
 
   useEffect(() => {
-    if (user) void fetchAccount();
+    if (user) {
+      void fetchAccount();
+      return;
+    }
+    fetch('/api/v1/auth/config')
+      .then((r) => r.json())
+      .then((json: ApiEnvelope<{ googleClientId: string | null }>) => {
+        if (json.success && json.data?.googleClientId) {
+          setGoogleClientId(json.data.googleClientId);
+        }
+      })
+      .catch(() => undefined);
   }, [user?.id]);
 
-  const handleRequestOtp = async (e: FormEvent) => {
-    e.preventDefault();
-    setAuthBusy(true);
-    setAuthError(null);
-    setAuthNotice(null);
-    try {
-      const res = await fetch('/api/v1/auth/request-otp', {
-        method: 'POST',
-        headers: apiHeaders(),
-        body: JSON.stringify({ phone: phoneInput }),
-      });
-      const json = (await res.json()) as ApiEnvelope<{ phone: string; message?: string; smsSent?: boolean }>;
-      if (!json.success || !json.data) {
-        if (json.error?.code === 'SMS_GATEWAY_NOT_CONFIGURED') {
-          setAuthError(
-            'Live SMS OTP is not yet configured. Add SMS_API_KEY and SMS_SENDER_ID in Settings → Secrets to enable customer sign-in.'
-          );
-        } else {
-          setAuthError(json.error?.message ?? 'Could not send OTP.');
+  const handleGoogleCredential = useCallback(
+    async (credential: string) => {
+      setAuthBusy(true);
+      setAuthError(null);
+      try {
+        const res = await fetch('/api/v1/auth/google', {
+          method: 'POST',
+          headers: apiHeaders(),
+          body: JSON.stringify({ credential }),
+        });
+        const json = (await res.json()) as ApiEnvelope<{ token: string; user: UserAccount }>;
+        if (!json.success || !json.data) {
+          setAuthError(json.error?.message ?? 'Google sign-in failed.');
+          return;
         }
-        return;
+        setAuthToken(json.data.token);
+        onUserChange(json.data.user);
+      } catch {
+        setAuthError('Network error during Google sign-in.');
+      } finally {
+        setAuthBusy(false);
       }
-      setOtpInput('');
-      setAuthNotice(json.data.message ?? `A 6-digit code was sent to ${json.data.phone}.`);
-      setAuthStep('otp');
-    } catch {
-      setAuthError('Network error sending OTP.');
-    } finally {
-      setAuthBusy(false);
-    }
-  };
+    },
+    [onUserChange]
+  );
 
-  const handleVerifyOtp = async (e: FormEvent) => {
+  useEffect(() => {
+    if (user || !googleClientId || !googleBtnRef.current) return;
+
+    const initGis = () => {
+      const gis = window.google?.accounts?.id;
+      if (!gis || !googleBtnRef.current) return;
+      googleBtnRef.current.innerHTML = '';
+      gis.initialize({
+        client_id: googleClientId,
+        callback: (resp) => {
+          if (resp.credential) void handleGoogleCredential(resp.credential);
+        },
+      });
+      gis.renderButton(googleBtnRef.current, {
+        theme: 'outline',
+        size: 'large',
+        width: Math.min(360, googleBtnRef.current.offsetWidth || 340),
+        text: authMode === 'register' ? 'signup_with' : 'signin_with',
+        shape: 'rectangular',
+      });
+    };
+
+    if (window.google?.accounts?.id) {
+      initGis();
+      return;
+    }
+
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[src="https://accounts.google.com/gsi/client"]'
+    );
+    if (existing) {
+      existing.addEventListener('load', initGis, { once: true });
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    script.defer = true;
+    script.onload = initGis;
+    document.head.appendChild(script);
+  }, [user, googleClientId, authMode, handleGoogleCredential]);
+
+  const handlePasswordAuth = async (e: FormEvent) => {
     e.preventDefault();
     setAuthBusy(true);
     setAuthError(null);
     try {
-      const res = await fetch('/api/v1/auth/verify-otp', {
+      const endpoint = authMode === 'register' ? '/api/v1/auth/register' : '/api/v1/auth/login';
+      const payload =
+        authMode === 'register'
+          ? {
+              name: nameInput.trim(),
+              ...(authMethod === 'phone'
+                ? { phone: phoneInput.trim() }
+                : { email: emailInput.trim() }),
+              password: passwordInput,
+            }
+          : {
+              identifier: authMethod === 'phone' ? phoneInput.trim() : emailInput.trim(),
+              password: passwordInput,
+            };
+
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: apiHeaders(),
-        body: JSON.stringify({ phone: phoneInput, code: otpInput }),
+        body: JSON.stringify(payload),
       });
       const json = (await res.json()) as ApiEnvelope<{ token: string; user: UserAccount }>;
       if (!json.success || !json.data) {
-        setAuthError(json.error?.message ?? 'Invalid OTP code.');
+        setAuthError(json.error?.message ?? 'Authentication failed.');
         return;
       }
       setAuthToken(json.data.token);
       onUserChange(json.data.user);
-      setAuthNotice(null);
+      setPasswordInput('');
     } catch {
-      setAuthError('Network error verifying OTP.');
+      setAuthError('Network error. Please try again.');
     } finally {
       setAuthBusy(false);
     }
@@ -142,7 +234,6 @@ export function AccountPage({ tab, user, onUserChange, onNavigate }: AccountPage
     await fetch('/api/v1/auth/logout', { method: 'POST', headers: apiHeaders() });
     setAuthToken(null);
     onUserChange(null);
-    setAuthStep('phone');
   };
 
   const handleSaveProfile = async (e: FormEvent) => {
@@ -151,12 +242,18 @@ export function AccountPage({ tab, user, onUserChange, onNavigate }: AccountPage
     const res = await fetch('/api/v1/account/profile', {
       method: 'PATCH',
       headers: apiHeaders(),
-      body: JSON.stringify({ name: profileName, email: profileEmail }),
+      body: JSON.stringify({
+        name: profileName,
+        email: profileEmail,
+        phone: profilePhone,
+      }),
     });
     const json = (await res.json()) as ApiEnvelope<UserAccount>;
     if (json.success && json.data) {
       onUserChange(json.data);
       setProfileMsg('Profile saved.');
+    } else if (json.error?.message) {
+      setProfileMsg(json.error.message);
     }
   };
 
@@ -219,20 +316,106 @@ export function AccountPage({ tab, user, onUserChange, onNavigate }: AccountPage
     setTktMsg(`Ticket ${json.data.ticketNo} submitted.`);
   };
 
-  // Sign-In View (allows direct support submission too if tab === 'support')
+  // Sign-In / Create Account View (allows direct support submission too if tab === 'support')
   if (!user && tab !== 'support') {
+    const isRegister = authMode === 'register';
     return (
-      <div className="max-w-md mx-auto px-4 py-12">
+      <div className="max-w-md mx-auto px-4 py-10">
         <div className="bg-white rounded-2xl border border-[#E4EBF0] p-6 sm:p-8 space-y-5 shadow-sm">
           <div className="space-y-1 text-center">
-            <h1 className="text-xl font-bold text-[#11222B]">Sign In to FS Global Mart</h1>
+            <h1 className="text-xl font-bold text-[#11222B]">
+              {isRegister ? 'Create Your Account' : 'Sign In to FS Global Mart'}
+            </h1>
             <p className="text-xs text-[#5A6D78]">
-              Use your 11-digit Bangladesh mobile number to view orders, addresses, and support tickets.
+              {isRegister
+                ? 'Register with mobile number, email, or Google to track orders and manage addresses.'
+                : 'Sign in with your mobile number, email, or Google account.'}
             </p>
           </div>
 
-          {authStep === 'phone' ? (
-            <form onSubmit={handleRequestOtp} className="space-y-3">
+          <div className="grid grid-cols-2 p-1 rounded-xl bg-[#F4F7F9] text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('login');
+                setAuthError(null);
+              }}
+              className={`py-2 rounded-lg transition-colors ${
+                !isRegister
+                  ? 'bg-white text-[#11222B] shadow-xs'
+                  : 'text-[#5A6D78] hover:text-[#11222B]'
+              }`}
+            >
+              Sign In
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('register');
+                setAuthError(null);
+              }}
+              className={`py-2 rounded-lg transition-colors ${
+                isRegister
+                  ? 'bg-white text-[#11222B] shadow-xs'
+                  : 'text-[#5A6D78] hover:text-[#11222B]'
+              }`}
+            >
+              Create Account
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMethod('phone');
+                setAuthError(null);
+              }}
+              className={`flex items-center justify-center gap-1.5 h-10 rounded-lg border transition-colors ${
+                authMethod === 'phone'
+                  ? 'border-[#06718B] bg-[#E6F4F7] text-[#06718B]'
+                  : 'border-[#DCE5EB] text-[#425560] hover:bg-[#F7FAFC]'
+              }`}
+            >
+              <Phone className="w-3.5 h-3.5" />
+              Mobile Number
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMethod('email');
+                setAuthError(null);
+              }}
+              className={`flex items-center justify-center gap-1.5 h-10 rounded-lg border transition-colors ${
+                authMethod === 'email'
+                  ? 'border-[#06718B] bg-[#E6F4F7] text-[#06718B]'
+                  : 'border-[#DCE5EB] text-[#425560] hover:bg-[#F7FAFC]'
+              }`}
+            >
+              <Mail className="w-3.5 h-3.5" />
+              Email Address
+            </button>
+          </div>
+
+          <form onSubmit={handlePasswordAuth} className="space-y-3.5">
+            {isRegister && (
+              <div className="space-y-1 text-xs">
+                <label htmlFor="auth-name" className="font-semibold text-[#2B3E48]">
+                  Full Name
+                </label>
+                <input
+                  id="auth-name"
+                  type="text"
+                  required
+                  value={nameInput}
+                  onChange={(e) => setNameInput(e.target.value)}
+                  placeholder="Your full name"
+                  className="w-full h-11 px-3 rounded-lg border border-[#D5DFE6] text-sm"
+                />
+              </div>
+            )}
+
+            {authMethod === 'phone' ? (
               <div className="space-y-1 text-xs">
                 <label htmlFor="auth-phone" className="font-semibold text-[#2B3E48]">
                   Bangladesh Mobile Number
@@ -243,55 +426,79 @@ export function AccountPage({ tab, user, onUserChange, onNavigate }: AccountPage
                   required
                   value={phoneInput}
                   onChange={(e) => setPhoneInput(e.target.value)}
-                  placeholder="01712345601"
+                  placeholder="017xxxxxxxx"
                   className="w-full h-11 px-3 rounded-lg border border-[#D5DFE6] font-mono text-sm"
                 />
               </div>
-              <button
-                type="submit"
-                disabled={authBusy}
-                className="w-full h-11 rounded-lg bg-[#06718B] text-white text-sm font-semibold hover:bg-[#055A70] disabled:opacity-50"
-              >
-                {authBusy ? 'Sending OTP...' : 'Send Login OTP'}
-              </button>
-              <p className="text-[11px] text-[#6B7E89] text-center">
-                A 6-digit verification code will be delivered by SMS.
-              </p>
-            </form>
-          ) : (
-            <form onSubmit={handleVerifyOtp} className="space-y-3">
-              {authNotice && (
-                <div className="p-3 rounded-lg bg-[#E6F4F7] text-[#06718B] text-xs text-center">
-                  {authNotice}
-                </div>
-              )}
+            ) : (
               <div className="space-y-1 text-xs">
-                <label htmlFor="auth-otp" className="font-semibold text-[#2B3E48]">Enter 6-Digit OTP</label>
+                <label htmlFor="auth-email" className="font-semibold text-[#2B3E48]">
+                  Email Address
+                </label>
                 <input
-                  id="auth-otp"
-                  type="text"
+                  id="auth-email"
+                  type="email"
                   required
-                  value={otpInput}
-                  onChange={(e) => setOtpInput(e.target.value)}
-                  className="w-full h-11 px-3 rounded-lg border border-[#D5DFE6] font-mono text-center tracking-widest text-base"
+                  value={emailInput}
+                  onChange={(e) => setEmailInput(e.target.value)}
+                  placeholder="you@example.com"
+                  className="w-full h-11 px-3 rounded-lg border border-[#D5DFE6] text-sm"
                 />
               </div>
-              <button
-                type="submit"
-                disabled={authBusy}
-                className="w-full h-11 rounded-lg bg-[#06718B] text-white text-sm font-semibold hover:bg-[#055A70] disabled:opacity-50"
-              >
-                {authBusy ? 'Verifying...' : 'Verify & Continue'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setAuthStep('phone')}
-                className="w-full text-xs text-[#5A6D78] hover:text-[#11222B]"
-              >
-                Change phone number
-              </button>
-            </form>
-          )}
+            )}
+
+            <div className="space-y-1 text-xs">
+              <label htmlFor="auth-pass" className="font-semibold text-[#2B3E48]">
+                Password
+              </label>
+              <div className="relative">
+                <input
+                  id="auth-pass"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  placeholder={isRegister ? 'Minimum 6 characters' : 'Enter your password'}
+                  className="w-full h-11 pl-3 pr-10 rounded-lg border border-[#D5DFE6] text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide' : 'Show'}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[#6B7E89] hover:text-[#11222B]"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={authBusy}
+              className="w-full h-11 rounded-lg bg-[#06718B] text-white text-sm font-semibold hover:bg-[#055A70] disabled:opacity-50"
+            >
+              {authBusy ? 'Please wait...' : isRegister ? 'Create Account' : 'Sign In'}
+            </button>
+          </form>
+
+          <div className="relative flex items-center py-1">
+            <div className="flex-grow border-t border-[#E4EBF0]" />
+            <span className="shrink-0 px-3 text-[11px] font-medium text-[#6B7E89]">
+              or continue with
+            </span>
+            <div className="flex-grow border-t border-[#E4EBF0]" />
+          </div>
+
+          <div className="flex flex-col items-center">
+            {googleClientId ? (
+              <div ref={googleBtnRef} className="w-full flex justify-center min-h-[44px]" />
+            ) : (
+              <div className="w-full h-11 rounded-lg border border-dashed border-[#D5DFE6] bg-[#F8FAFB] flex items-center justify-center text-xs text-[#6B7E89]">
+                Google Sign-In is being configured
+              </div>
+            )}
+          </div>
 
           {authError && (
             <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs text-center">
@@ -313,7 +520,9 @@ export function AccountPage({ tab, user, onUserChange, onNavigate }: AccountPage
           {user ? (
             <div className="border-b border-[#EEF3F6] pb-3 space-y-1">
               <div className="text-sm font-bold text-[#11222B]">{user.name}</div>
-              <div className="text-xs font-mono text-[#5A6D78]">{user.phone}</div>
+              <div className="text-xs font-mono text-[#5A6D78] truncate">
+                {user.phone || user.email}
+              </div>
               <div className="pt-1 flex items-center gap-1.5 text-xs text-emerald-700 font-semibold tabular-nums">
                 <Wallet className="w-3.5 h-3.5" />
                 Wallet: {formatBdt(user.walletBalanceBdt)}
@@ -327,7 +536,7 @@ export function AccountPage({ tab, user, onUserChange, onNavigate }: AccountPage
                 onClick={() => onNavigate('/account')}
                 className="text-xs font-semibold text-[#06718B] hover:underline mt-1"
               >
-                Sign in with OTP
+                Sign in to your account
               </button>
             </div>
           )}
@@ -396,6 +605,16 @@ export function AccountPage({ tab, user, onUserChange, onNavigate }: AccountPage
                     onChange={(e) => setProfileEmail(e.target.value)}
                     placeholder="you@example.com"
                     className="w-full h-10 px-3 rounded-lg border border-[#D5DFE6]"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="font-semibold text-[#2B3E48]">Bangladesh Mobile Number</label>
+                  <input
+                    type="tel"
+                    value={profilePhone}
+                    onChange={(e) => setProfilePhone(e.target.value)}
+                    placeholder="017xxxxxxxx"
+                    className="w-full h-10 px-3 rounded-lg border border-[#D5DFE6] font-mono"
                   />
                 </div>
                 <button

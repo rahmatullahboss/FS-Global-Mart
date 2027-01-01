@@ -214,7 +214,7 @@ export async function resolveCustomerFromRequest(
 
   return {
     id: cust.id,
-    phone: cust.phone,
+    phone: cust.phone ?? '',
     name: cust.name,
     sessionHash: h,
   };

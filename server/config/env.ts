@@ -45,6 +45,7 @@ const envSchema = z.object({
   CF_API_TOKEN: emptyToUndefined(z.string()),
   TURNSTILE_SITE_KEY: emptyToUndefined(z.string()),
   TURNSTILE_SECRET_KEY: emptyToUndefined(z.string()),
+  GOOGLE_CLIENT_ID: emptyToUndefined(z.string()),
 
   STEADFAST_API_URL: z.string().url().default('https://portal.packzy.com/api/v1'),
   STEADFAST_API_KEY: emptyToUndefined(z.string()),

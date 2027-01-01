@@ -7,7 +7,6 @@ import {
   customerAddresses,
   customers,
   orders,
-  otpChallenges,
   supportTickets,
 } from '../db/schema';
 import { asyncHandler, AppError, ok } from '../middleware/errorHandler';
@@ -17,174 +16,301 @@ import {
   createSession,
   CUSTOMER_COOKIE,
   extractBearerOrCookieToken,
-  hashToken,
+  hashPassword,
   requireCustomer,
   revokeSession,
   setSessionCookie,
+  verifyPassword,
 } from '../middleware/auth';
 import { rateLimit, rejectHoneypot, verifyTurnstile } from '../middleware/rateLimit';
 import { setPrivateNoStore } from '../middleware/cache';
 import { hydrateOrdersByIds } from '../services/orders';
-import { sendBdSms } from '../services/sms';
+import { getEnv } from '../config/env';
 import { validateAndNormalizeBdPhone } from '../../src/shared/bd';
 
 export const accountRouter = Router();
 
-const requestOtpSchema = z.object({
-  phone: z.string().trim().min(10).max(20),
-  turnstileToken: z.string().optional(),
-  website: z.string().optional(),
-});
+async function buildCustomerSessionResponse(
+  res: import('express').Response,
+  customer: typeof customers.$inferSelect
+) {
+  const db = getDb();
+  const addrRows = await db
+    .select()
+    .from(customerAddresses)
+    .where(eq(customerAddresses.customerId, customer.id))
+    .orderBy(desc(customerAddresses.isDefault), desc(customerAddresses.createdAt));
 
-// Customer OTP request — uses real BD SMS gateway (no dummy OTP stub claiming success)
-accountRouter.post(
-  ['/auth/otp/request', '/auth/request-otp'],
-  rateLimit({ keyPrefix: 'otp-req', maxRequests: 5, windowSeconds: 600 }),
-  rejectHoneypot,
-  verifyTurnstile,
-  validateBody(requestOtpSchema),
-  asyncHandler(async (req, res) => {
-    setPrivateNoStore(res);
-    const body = req.body as z.infer<typeof requestOtpSchema>;
-    const phone = validateAndNormalizeBdPhone(body.phone);
-    if (!phone.valid) {
-      throw new AppError(400, 'INVALID_PHONE', 'Valid 11-digit BD mobile number is required.');
-    }
+  const session = await createSession({
+    kind: 'customer',
+    subjectId: customer.id,
+    phone: customer.phone ?? undefined,
+  });
+  setSessionCookie(res, CUSTOMER_COOKIE, session.rawToken, 14 * 24 * 60 * 60 * 1000);
 
-    const code = String(crypto.randomInt(100000, 999999));
-    const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
+  return {
+    token: session.rawToken,
+    user: {
+      id: customer.id,
+      phone: customer.phone ?? '',
+      name: customer.name,
+      email: customer.email ?? '',
+      walletBalanceBdt: customer.walletBalanceBdt,
+      addresses: addrRows.map((a) => ({
+        id: a.id,
+        label: a.label,
+        recipientName: a.recipientName,
+        phone: a.phone,
+        district: a.district,
+        upazila: a.upazila,
+        address: a.address,
+        isDefault: a.isDefault,
+      })),
+      createdAt: customer.createdAt.toISOString(),
+    },
+  };
+}
 
-    // Send via real BD SMS gateway BEFORE persisting/confirming
-    const smsResult = await sendBdSms({
-      phoneLocal: phone.local,
-      message: `Your FS Global Mart verification code is ${code}. Valid for 5 minutes.`,
-    });
-
-    const db = getDb();
-    await db
-      .insert(otpChallenges)
-      .values({
-        phone: phone.local,
-        codeHash: hashToken(`${phone.local}:${code}`),
-        attempts: 0,
-        expiresAt,
-      })
-      .onConflictDoUpdate({
-        target: otpChallenges.phone,
-        set: {
-          codeHash: hashToken(`${phone.local}:${code}`),
-          attempts: 0,
-          expiresAt,
-          createdAt: new Date(),
-        },
-      });
-
+accountRouter.get(
+  '/auth/config',
+  asyncHandler(async (_req, res) => {
+    const env = getEnv();
     res.json(
       ok({
-        sent: true,
-        phone: phone.local,
-        provider: smsResult.provider,
-        expiresInSeconds: 300,
+        googleClientId: env.GOOGLE_CLIENT_ID ?? null,
       })
     );
   })
 );
 
-const verifyOtpSchema = z.object({
-  phone: z.string().trim().min(10).max(20),
-  code: z.string().trim().length(6),
-  name: z.string().trim().max(100).optional(),
+const registerSchema = z.object({
+  name: z.string().trim().min(2, 'Name must be at least 2 characters.').max(100),
+  phone: z.string().trim().max(20).optional(),
+  email: z.string().trim().email('Valid email address is required.').max(160).optional(),
+  password: z.string().min(6, 'Password must be at least 6 characters.').max(128),
+  website: z.string().optional(),
+  turnstileToken: z.string().optional(),
 });
 
 accountRouter.post(
-  ['/auth/otp/verify', '/auth/verify-otp'],
-  rateLimit({ keyPrefix: 'otp-verify', maxRequests: 10, windowSeconds: 600 }),
-  validateBody(verifyOtpSchema),
+  '/auth/register',
+  rateLimit({ keyPrefix: 'cust-reg', maxRequests: 10, windowSeconds: 600 }),
+  rejectHoneypot,
+  verifyTurnstile,
+  validateBody(registerSchema),
   asyncHandler(async (req, res) => {
     setPrivateNoStore(res);
-    const body = req.body as z.infer<typeof verifyOtpSchema>;
-    const phone = validateAndNormalizeBdPhone(body.phone);
-    if (!phone.valid) {
-      throw new AppError(400, 'INVALID_PHONE', 'Valid 11-digit BD mobile number is required.');
+    const body = req.body as z.infer<typeof registerSchema>;
+
+    let normalizedPhone: string | null = null;
+    if (body.phone && body.phone.trim()) {
+      const parsed = validateAndNormalizeBdPhone(body.phone);
+      if (!parsed.valid) {
+        throw new AppError(400, 'INVALID_PHONE', 'Valid 11-digit BD mobile number is required.');
+      }
+      normalizedPhone = parsed.local;
+    }
+
+    const normalizedEmail = body.email ? body.email.trim().toLowerCase() : null;
+    if (!normalizedPhone && !normalizedEmail) {
+      throw new AppError(
+        400,
+        'IDENTIFIER_REQUIRED',
+        'Provide either a Bangladesh mobile number or an email address.'
+      );
     }
 
     const db = getDb();
-    const [challenge] = await db
-      .select()
-      .from(otpChallenges)
-      .where(eq(otpChallenges.phone, phone.local))
-      .limit(1);
-
-    if (!challenge || challenge.expiresAt.getTime() < Date.now()) {
-      throw new AppError(400, 'OTP_EXPIRED', 'OTP has expired or was not requested.');
+    if (normalizedPhone) {
+      const [dupPhone] = await db
+        .select({ id: customers.id })
+        .from(customers)
+        .where(eq(customers.phone, normalizedPhone))
+        .limit(1);
+      if (dupPhone) {
+        throw new AppError(409, 'PHONE_EXISTS', 'An account with this mobile number already exists.');
+      }
     }
-    if (challenge.attempts >= 5) {
-      throw new AppError(429, 'OTP_LOCKED', 'Too many failed attempts. Request a new OTP.');
+    if (normalizedEmail) {
+      const [dupEmail] = await db
+        .select({ id: customers.id })
+        .from(customers)
+        .where(eq(customers.email, normalizedEmail))
+        .limit(1);
+      if (dupEmail) {
+        throw new AppError(409, 'EMAIL_EXISTS', 'An account with this email already exists.');
+      }
     }
 
-    const candidateHash = hashToken(`${phone.local}:${body.code}`);
-    if (candidateHash !== challenge.codeHash) {
-      await db
-        .update(otpChallenges)
-        .set({ attempts: challenge.attempts + 1 })
-        .where(eq(otpChallenges.phone, phone.local));
-      throw new AppError(400, 'OTP_INVALID', 'Incorrect verification code.');
+    const custId = `cust-${crypto.randomUUID()}`;
+    const passHash = hashPassword(body.password);
+
+    const [created] = await db
+      .insert(customers)
+      .values({
+        id: custId,
+        phone: normalizedPhone,
+        email: normalizedEmail,
+        name: body.name.trim(),
+        passwordHash: passHash,
+      })
+      .returning();
+
+    const payload = await buildCustomerSessionResponse(res, created);
+    res.status(201).json(ok(payload));
+  })
+);
+
+const loginSchema = z.object({
+  identifier: z.string().trim().min(3).max(160).optional(),
+  phone: z.string().trim().max(20).optional(),
+  email: z.string().trim().max(160).optional(),
+  password: z.string().min(6).max(128),
+});
+
+accountRouter.post(
+  '/auth/login',
+  rateLimit({ keyPrefix: 'cust-login', maxRequests: 15, windowSeconds: 600 }),
+  validateBody(loginSchema),
+  asyncHandler(async (req, res) => {
+    setPrivateNoStore(res);
+    const body = req.body as z.infer<typeof loginSchema>;
+    const rawId = (body.identifier || body.email || body.phone || '').trim();
+    if (!rawId) {
+      throw new AppError(400, 'IDENTIFIER_REQUIRED', 'Mobile number or email is required.');
     }
 
-    await db.delete(otpChallenges).where(eq(otpChallenges.phone, phone.local));
+    const db = getDb();
+    let customer: typeof customers.$inferSelect | undefined;
+
+    if (rawId.includes('@')) {
+      const [row] = await db
+        .select()
+        .from(customers)
+        .where(eq(customers.email, rawId.toLowerCase()))
+        .limit(1);
+      customer = row;
+    } else {
+      const parsed = validateAndNormalizeBdPhone(rawId);
+      if (!parsed.valid) {
+        throw new AppError(400, 'INVALID_CREDENTIALS', 'Enter a valid BD mobile number or email.');
+      }
+      const [row] = await db
+        .select()
+        .from(customers)
+        .where(eq(customers.phone, parsed.local))
+        .limit(1);
+      customer = row;
+    }
+
+    if (!customer || !customer.passwordHash || !verifyPassword(body.password, customer.passwordHash)) {
+      throw new AppError(401, 'INVALID_CREDENTIALS', 'Incorrect mobile/email or password.');
+    }
+
+    const payload = await buildCustomerSessionResponse(res, customer);
+    res.json(ok(payload));
+  })
+);
+
+const googleAuthSchema = z.object({
+  credential: z.string().min(20),
+});
+
+// Google Identity Services (GIS) sign-in — verifies ID token using Client ID only (no Client Secret)
+accountRouter.post(
+  '/auth/google',
+  rateLimit({ keyPrefix: 'cust-google', maxRequests: 20, windowSeconds: 600 }),
+  validateBody(googleAuthSchema),
+  asyncHandler(async (req, res) => {
+    setPrivateNoStore(res);
+    const env = getEnv();
+    if (!env.GOOGLE_CLIENT_ID) {
+      throw new AppError(
+        503,
+        'GOOGLE_AUTH_NOT_CONFIGURED',
+        'Google Sign-In is not configured yet. Set GOOGLE_CLIENT_ID on the server.'
+      );
+    }
+
+    const { credential } = req.body as z.infer<typeof googleAuthSchema>;
+    const verifyRes = await fetch(
+      `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`
+    );
+    if (!verifyRes.ok) {
+      throw new AppError(401, 'INVALID_GOOGLE_TOKEN', 'Google sign-in token is invalid or expired.');
+    }
+
+    const info = (await verifyRes.json()) as {
+      aud?: string;
+      iss?: string;
+      sub?: string;
+      email?: string;
+      email_verified?: string | boolean;
+      name?: string;
+      picture?: string;
+      exp?: string | number;
+    };
+
+    const validIss = info.iss === 'accounts.google.com' || info.iss === 'https://accounts.google.com';
+    const emailVerified = info.email_verified === true || info.email_verified === 'true';
+    const expMs = Number(info.exp ?? 0) * 1000;
+
+    if (
+      !info.sub ||
+      !info.email ||
+      !validIss ||
+      !emailVerified ||
+      info.aud !== env.GOOGLE_CLIENT_ID ||
+      expMs <= Date.now()
+    ) {
+      throw new AppError(401, 'INVALID_GOOGLE_TOKEN', 'Google token verification failed.');
+    }
+
+    const email = info.email.trim().toLowerCase();
+    const displayName = (info.name || email.split('@')[0] || 'Valued Customer').trim().slice(0, 100);
+    const db = getDb();
 
     let [customer] = await db
       .select()
       .from(customers)
-      .where(eq(customers.phone, phone.local))
+      .where(eq(customers.googleSub, info.sub))
       .limit(1);
 
     if (!customer) {
-      const custId = `cust-${crypto.randomUUID()}`;
-      await db.insert(customers).values({
-        id: custId,
-        phone: phone.local,
-        name: body.name?.trim() || 'Valued Customer',
-      });
-      [customer] = await db.select().from(customers).where(eq(customers.id, custId)).limit(1);
+      const [byEmail] = await db
+        .select()
+        .from(customers)
+        .where(eq(customers.email, email))
+        .limit(1);
+      if (byEmail) {
+        const [linked] = await db
+          .update(customers)
+          .set({
+            googleSub: info.sub,
+            avatarUrl: info.picture ?? byEmail.avatarUrl,
+            name: byEmail.name === 'Valued Customer' ? displayName : byEmail.name,
+          })
+          .where(eq(customers.id, byEmail.id))
+          .returning();
+        customer = linked;
+      } else {
+        const custId = `cust-${crypto.randomUUID()}`;
+        const [created] = await db
+          .insert(customers)
+          .values({
+            id: custId,
+            email,
+            name: displayName,
+            googleSub: info.sub,
+            avatarUrl: info.picture ?? null,
+          })
+          .returning();
+        customer = created;
+      }
     }
 
-    const addrRows = await db
-      .select()
-      .from(customerAddresses)
-      .where(eq(customerAddresses.customerId, customer.id))
-      .orderBy(desc(customerAddresses.isDefault), desc(customerAddresses.createdAt));
-
-    const session = await createSession({
-      kind: 'customer',
-      subjectId: customer.id,
-      phone: customer.phone,
-    });
-    setSessionCookie(res, CUSTOMER_COOKIE, session.rawToken, 14 * 24 * 60 * 60 * 1000);
-
-    res.json(
-      ok({
-        token: session.rawToken,
-        user: {
-          id: customer.id,
-          phone: customer.phone,
-          name: customer.name,
-          email: customer.email,
-          walletBalanceBdt: customer.walletBalanceBdt,
-          addresses: addrRows.map((a) => ({
-            id: a.id,
-            label: a.label,
-            recipientName: a.recipientName,
-            phone: a.phone,
-            district: a.district,
-            upazila: a.upazila,
-            address: a.address,
-            isDefault: a.isDefault,
-          })),
-          createdAt: customer.createdAt.toISOString(),
-        },
-      })
-    );
+    const payload = await buildCustomerSessionResponse(res, customer);
+    res.json(ok(payload));
   })
 );
 
@@ -206,6 +332,7 @@ accountRouter.get(
     const db = getDb();
     const custId = req.customer!.id;
 
+    const custPhone = req.customer!.phone;
     const [custRows, addrRows, orderIdRows, ticketRows] = await Promise.all([
       db.select().from(customers).where(eq(customers.id, custId)).limit(1),
       db
@@ -213,18 +340,22 @@ accountRouter.get(
         .from(customerAddresses)
         .where(eq(customerAddresses.customerId, custId))
         .orderBy(desc(customerAddresses.isDefault), desc(customerAddresses.createdAt)),
-      db
-        .select({ id: orders.id })
-        .from(orders)
-        .where(eq(orders.phone, req.customer!.phone))
-        .orderBy(desc(orders.createdAt))
-        .limit(50),
-      db
-        .select()
-        .from(supportTickets)
-        .where(eq(supportTickets.userPhone, req.customer!.phone))
-        .orderBy(desc(supportTickets.createdAt))
-        .limit(30),
+      custPhone
+        ? db
+            .select({ id: orders.id })
+            .from(orders)
+            .where(eq(orders.phone, custPhone))
+            .orderBy(desc(orders.createdAt))
+            .limit(50)
+        : Promise.resolve([]),
+      custPhone
+        ? db
+            .select()
+            .from(supportTickets)
+            .where(eq(supportTickets.userPhone, custPhone))
+            .orderBy(desc(supportTickets.createdAt))
+            .limit(30)
+        : Promise.resolve([]),
     ]);
 
     const customer = custRows[0];
@@ -236,9 +367,9 @@ accountRouter.get(
       ok({
         user: {
           id: customer.id,
-          phone: customer.phone,
+          phone: customer.phone ?? '',
           name: customer.name,
-          email: customer.email,
+          email: customer.email ?? '',
           walletBalanceBdt: customer.walletBalanceBdt,
           addresses: addrRows.map((a) => ({
             id: a.id,
@@ -275,6 +406,7 @@ accountRouter.get(
 const updateProfileSchema = z.object({
   name: z.string().trim().min(2).max(100),
   email: z.string().trim().email().or(z.literal('')).optional(),
+  phone: z.string().trim().max(20).optional(),
 });
 
 accountRouter.patch(
@@ -284,11 +416,26 @@ accountRouter.patch(
   asyncHandler(async (req, res) => {
     const body = req.body as z.infer<typeof updateProfileSchema>;
     const db = getDb();
+    let phoneUpdate: string | null | undefined = undefined;
+    if (body.phone !== undefined) {
+      if (body.phone.trim() === '') {
+        phoneUpdate = null;
+      } else {
+        const parsed = validateAndNormalizeBdPhone(body.phone);
+        if (!parsed.valid) {
+          throw new AppError(400, 'INVALID_PHONE', 'Valid 11-digit BD mobile number is required.');
+        }
+        phoneUpdate = parsed.local;
+      }
+    }
     await db
       .update(customers)
       .set({
         name: body.name,
-        ...(body.email !== undefined ? { email: body.email } : {}),
+        ...(body.email !== undefined
+          ? { email: body.email.trim() ? body.email.trim().toLowerCase() : null }
+          : {}),
+        ...(phoneUpdate !== undefined ? { phone: phoneUpdate } : {}),
       })
       .where(eq(customers.id, req.customer!.id));
 
@@ -305,9 +452,9 @@ accountRouter.patch(
     res.json(
       ok({
         id: customer.id,
-        phone: customer.phone,
+        phone: customer.phone ?? '',
         name: customer.name,
-        email: customer.email,
+        email: customer.email ?? '',
         walletBalanceBdt: customer.walletBalanceBdt,
         addresses: addrRows.map((a) => ({
           id: a.id,
