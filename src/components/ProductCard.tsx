@@ -28,7 +28,16 @@ export function ProductCard({
 
   return (
     <article
-      className={`group bg-white rounded-xl border border-[#E4EBF0] overflow-hidden flex flex-col hover:-translate-y-0.5 hover:shadow-md transition-all duration-200 ${
+      role="link"
+      tabIndex={0}
+      onClick={() => onOpenProduct(product.slug)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onOpenProduct(product.slug);
+        }
+      }}
+      className={`group cursor-pointer bg-white rounded-xl border border-[#E4EBF0] overflow-hidden flex flex-col hover:-translate-y-0.5 hover:shadow-md transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-[#06718B]/40 ${
         compact ? 'w-[196px] sm:w-[214px] shrink-0' : ''
       }`}
     >
@@ -37,6 +46,7 @@ export function ProductCard({
           href={`/product/${product.slug}`}
           onClick={(e) => {
             e.preventDefault();
+            e.stopPropagation();
             onOpenProduct(product.slug);
           }}
           className="w-full h-full block"
@@ -66,9 +76,12 @@ export function ProductCard({
 
         <button
           type="button"
-          onClick={() => onToggleWishlist(product.id)}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleWishlist(product.id);
+          }}
           aria-label={`Save ${title} to wishlist`}
-          className="absolute top-2 right-2 w-8 h-8 rounded-full bg-white/92 flex items-center justify-center text-[#5A6D78] hover:text-[#CF2345] shadow-sm transition-colors"
+          className="absolute top-2 right-2 z-10 w-8 h-8 rounded-full bg-white/92 flex items-center justify-center text-[#5A6D78] hover:text-[#CF2345] shadow-sm transition-colors"
         >
           <Heart className={`w-4 h-4 ${wished ? 'fill-[#CF2345] text-[#CF2345]' : ''}`} />
         </button>
@@ -79,9 +92,10 @@ export function ProductCard({
           href={`/product/${product.slug}`}
           onClick={(e) => {
             e.preventDefault();
+            e.stopPropagation();
             onOpenProduct(product.slug);
           }}
-          className="text-left text-[13px] font-semibold text-[#11222B] line-clamp-2 leading-snug hover:text-[#06718B] transition-colors min-h-[2.45rem]"
+          className="text-left text-[13px] font-semibold text-[#11222B] line-clamp-2 leading-snug group-hover:text-[#06718B] transition-colors min-h-[2.45rem]"
         >
           {title}
         </a>

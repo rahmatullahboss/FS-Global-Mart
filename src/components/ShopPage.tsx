@@ -158,7 +158,7 @@ export function ShopPage({
 
   const filterPanel = (
     <div className="space-y-5 text-xs">
-      <div className="space-y-2">
+      <div className="space-y-2 lg:hidden">
         <div className="font-bold text-[#11222B]">Category</div>
         <div className="space-y-1 max-h-56 overflow-y-auto pr-1">
           <button
@@ -193,7 +193,7 @@ export function ShopPage({
       </div>
 
       {activeCategory && activeCategory.subCategories.length > 0 && (
-        <div className="space-y-2 border-t border-[#EEF3F6] pt-4">
+        <div className="space-y-2 border-t border-[#EEF3F6] pt-4 lg:border-t-0 lg:pt-0">
           <div className="font-bold text-[#11222B]">Subcategory</div>
           <div className="space-y-1">
             <button
