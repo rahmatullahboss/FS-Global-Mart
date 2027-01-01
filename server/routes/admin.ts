@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -71,6 +71,7 @@ import {
   syncProductToMeilisearch,
 } from '../services/meilisearch';
 import { processAndUploadImage } from '../services/media';
+import { getSecretStatusChecklist } from '../integrations';
 
 const router = Router();
 
@@ -369,15 +370,24 @@ router.patch(
   validateBody(
     z.object({
       convertedOrderNo: z.string().max(60).optional().nullable(),
+      status: z.enum(['open', 'contacted', 'converted']).optional(),
     })
   ),
   async (req, res, next) => {
     try {
       const db = getDb();
+      const nextValue =
+        req.body.convertedOrderNo !== undefined
+          ? req.body.convertedOrderNo
+          : req.body.status === 'contacted'
+            ? 'CONTACTED'
+            : req.body.status === 'open'
+              ? null
+              : undefined;
       const [updated] = await db
         .update(incompleteCheckouts)
         .set({
-          convertedOrderNo: req.body.convertedOrderNo ?? null,
+          ...(nextValue !== undefined ? { convertedOrderNo: nextValue } : {}),
           updatedAt: new Date(),
         })
         .where(eq(incompleteCheckouts.id, req.params.id))
@@ -1295,24 +1305,42 @@ router.delete('/admin/coupons/:code', requireAdmin, async (req, res, next) => {
 
 // ---------- Store Settings ----------
 
+function listAdminSecrets() {
+  const env = getEnv();
+  return [
+    {
+      group: 'Customer Auth',
+      envKey: 'Google Sign-In (GIS)',
+      configured: Boolean(env.GOOGLE_CLIENT_ID),
+      purpose: 'Google Identity Services one-tap & button sign-in',
+    },
+    ...getSecretStatusChecklist(),
+  ];
+}
+
 router.get('/admin/settings', requireAdmin, async (_req, res, next) => {
   try {
     const settings = await getStoreSettings();
-    res.json({ settings });
+    const secrets = listAdminSecrets();
+    res.json({ success: true, settings, secrets, data: { settings, secrets } });
   } catch (err) {
     next(err);
   }
 });
 
-router.patch('/admin/settings', requireAdmin, async (req, res, next) => {
+const handleSaveSettings: RequestHandler = async (req, res, next) => {
   try {
     const settings = await saveStoreSettings(req.body);
+    const secrets = listAdminSecrets();
     invalidatePublicCache();
-    res.json({ settings });
+    res.json({ success: true, settings, secrets, data: { settings, secrets } });
   } catch (err) {
     next(err);
   }
-});
+};
+
+router.patch('/admin/settings', requireAdmin, handleSaveSettings);
+router.put('/admin/settings', requireAdmin, handleSaveSettings);
 
 // ---------- Orders Fulfillment, Call Logs, Live Courier Dispatch & Multi-Item POS ----------
 

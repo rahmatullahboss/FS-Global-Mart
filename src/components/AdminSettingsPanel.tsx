@@ -13,7 +13,7 @@ import {
   Truck,
   XCircle,
 } from 'lucide-react';
-import { adminHeaders } from '../lib/clientStore';
+import { adminFetch } from '../lib/clientStore';
 import { ALL_BD_DISTRICTS } from '../shared/settings';
 import { formatBdt } from '../shared/bd';
 import type {
@@ -181,22 +181,26 @@ export function AdminSettingsPanel({
   const handleSave = async () => {
     setSaving(true);
     try {
-      const res = await fetch('/api/v1/admin/settings', {
+      const res = await adminFetch('/api/v1/admin/settings', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json', ...adminHeaders() },
         body: JSON.stringify(draft),
       });
-      const json = (await res.json()) as ApiEnvelope<{
-        settings: StoreSettings;
-        secrets: SecretStatusItem[];
-      }>;
-      if (!json.success || !json.data) {
+      const json = (await res.json()) as {
+        success?: boolean;
+        settings?: StoreSettings;
+        secrets?: SecretStatusItem[];
+        data?: { settings?: StoreSettings; secrets?: SecretStatusItem[] };
+        error?: { message?: string };
+      };
+      const nextSettings = json.data?.settings ?? json.settings;
+      const nextSecrets = json.data?.secrets ?? json.secrets;
+      if (!res.ok || !nextSettings) {
         onNotify(json.error?.message || 'Could not save settings.');
         return;
       }
-      setDraft(json.data.settings);
-      setSecrets(json.data.secrets);
-      onSettingsChanged(json.data.settings);
+      setDraft(nextSettings);
+      if (Array.isArray(nextSecrets)) setSecrets(nextSecrets);
+      onSettingsChanged(nextSettings);
       onNotify('All store settings saved & live across storefront.');
     } catch {
       onNotify('Network error while saving settings.');
