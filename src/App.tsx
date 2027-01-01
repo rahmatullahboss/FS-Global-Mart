@@ -172,7 +172,9 @@ export default function App() {
     try {
       const res = await fetch('/api/v1/wishlist', { headers: apiHeaders() });
       const json = (await res.json()) as ApiEnvelope<{ productIds: string[] }>;
-      if (json.success && json.data) setWishlist(json.data.productIds);
+      if (json.success && Array.isArray(json.data?.productIds)) {
+        setWishlist(json.data.productIds);
+      }
     } catch {
       /* ignore */
     }
@@ -250,7 +252,9 @@ export default function App() {
         body: JSON.stringify({ productId }),
       });
       const json = (await res.json()) as ApiEnvelope<{ productIds: string[] }>;
-      if (json.success && json.data) setWishlist(json.data.productIds);
+      if (json.success && Array.isArray(json.data?.productIds)) {
+        setWishlist(json.data.productIds);
+      }
     } catch {
       /* keep optimistic state */
     }

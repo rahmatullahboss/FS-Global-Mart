@@ -365,11 +365,28 @@ accountRouter.post(
   })
 );
 
-// Lightweight wishlist endpoints (returns empty array for guests without 404 noise)
+function parseWishlistCookie(cookieHeader?: string): string[] {
+  if (!cookieHeader) return [];
+  const match = cookieHeader
+    .split(';')
+    .map((c) => c.trim())
+    .find((c) => c.startsWith('fs_wishlist='));
+  if (!match) return [];
+  try {
+    const raw = decodeURIComponent(match.slice('fs_wishlist='.length));
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === 'string').slice(0, 50) : [];
+  } catch {
+    return [];
+  }
+}
+
+// Cookie-backed wishlist endpoints matching storefront contract ({ productIds: string[] })
 accountRouter.get(
   '/wishlist',
-  asyncHandler(async (_req, res) => {
-    res.json(ok([]));
+  asyncHandler(async (req, res) => {
+    const productIds = parseWishlistCookie(req.headers.cookie);
+    res.json(ok({ productIds }));
   })
 );
 
@@ -380,6 +397,16 @@ accountRouter.post(
     if (!productId) {
       throw new AppError(400, 'INVALID_PRODUCT', 'productId is required.');
     }
-    res.json(ok({ productId, toggled: true }));
+    const current = parseWishlistCookie(req.headers.cookie);
+    const next = current.includes(productId)
+      ? current.filter((id) => id !== productId)
+      : [...current, productId].slice(0, 50);
+    res.cookie('fs_wishlist', JSON.stringify(next), {
+      httpOnly: false,
+      sameSite: 'lax',
+      path: '/',
+      maxAge: 30 * 24 * 60 * 60 * 1000,
+    });
+    res.json(ok({ productIds: next }));
   })
 );
