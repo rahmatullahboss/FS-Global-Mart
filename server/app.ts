@@ -5,7 +5,7 @@ import { sql } from 'drizzle-orm';
 import { getAllowedOrigins, getEnv } from './config/env';
 import { getDb } from './db/client';
 import { globalErrorHandler, notFoundHandler } from './middleware/errorHandler';
-import { catalogRouter } from './routes/catalog';
+import { attachSeoRoutes, catalogRouter } from './routes/catalog';
 import { checkoutRouter } from './routes/checkout';
 import { accountRouter } from './routes/account';
 import webhooksRouter from './routes/webhooks';
@@ -67,8 +67,8 @@ export function createApp(): express.Express {
     }
   });
 
-  // Root SEO endpoints (/sitemap.xml and /robots.txt are defined on catalogRouter)
-  app.use('/', catalogRouter);
+  // Root SEO endpoints only (/sitemap.xml and /robots.txt) — do not mount full catalogRouter at '/'
+  attachSeoRoutes(app);
 
   // Versioned REST API (/api/v1)
   app.use('/api/v1', catalogRouter);

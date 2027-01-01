@@ -68,15 +68,31 @@ export async function hydrateOrdersByIds(
   if (orderIds.length === 0) return [];
   const db = dbArg ?? getDb();
 
-  const [orderRows, itemRows, logRows] = await Promise.all([
-    db.select().from(orders).where(inArray(orders.id, orderIds)),
-    db.select().from(orderItems).where(inArray(orderItems.orderId, orderIds)),
-    db
+  let orderRows: (typeof orders.$inferSelect)[];
+  let itemRows: (typeof orderItems.$inferSelect)[];
+  let logRows: (typeof orderCallLogs.$inferSelect)[];
+
+  if (dbArg) {
+    // Transaction-scoped Drizzle instances share a single pg PoolClient;
+    // run queries sequentially to avoid concurrent queries on one client.
+    orderRows = await db.select().from(orders).where(inArray(orders.id, orderIds));
+    itemRows = await db.select().from(orderItems).where(inArray(orderItems.orderId, orderIds));
+    logRows = await db
       .select()
       .from(orderCallLogs)
       .where(inArray(orderCallLogs.orderId, orderIds))
-      .orderBy(desc(orderCallLogs.createdAt)),
-  ]);
+      .orderBy(desc(orderCallLogs.createdAt));
+  } else {
+    [orderRows, itemRows, logRows] = await Promise.all([
+      db.select().from(orders).where(inArray(orders.id, orderIds)),
+      db.select().from(orderItems).where(inArray(orderItems.orderId, orderIds)),
+      db
+        .select()
+        .from(orderCallLogs)
+        .where(inArray(orderCallLogs.orderId, orderIds))
+        .orderBy(desc(orderCallLogs.createdAt)),
+    ]);
+  }
 
   const itemsByOrder = new Map<string, CartItem[]>();
   for (const it of itemRows) {

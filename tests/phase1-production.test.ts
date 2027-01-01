@@ -459,4 +459,20 @@ describe('Integration: PostgreSQL Atomic Inventory, Auth, Couriers, Media & Sear
     });
     assert.ok(res.status === 503 || res.status === 400);
   });
+
+  test('8. Root SEO endpoints work without hijacking SPA routes like /categories or /products', async () => {
+    const robots = await fetch(`${baseUrl}/robots.txt`);
+    assert.equal(robots.status, 200);
+    assert.match(robots.headers.get('content-type') ?? '', /text\/plain/);
+
+    const sitemap = await fetch(`${baseUrl}/sitemap.xml`);
+    assert.equal(sitemap.status, 200);
+    assert.match(sitemap.headers.get('content-type') ?? '', /application\/xml/);
+
+    // Must NOT be intercepted by catalogRouter at root '/' so SPA fallback can serve index.html
+    const spaCategories = await fetch(`${baseUrl}/categories`);
+    assert.equal(spaCategories.status, 404);
+    const spaProducts = await fetch(`${baseUrl}/products`);
+    assert.equal(spaProducts.status, 404);
+  });
 });
