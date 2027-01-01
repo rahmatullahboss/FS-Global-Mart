@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { CheckCircle2, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, ShieldAlert } from 'lucide-react';
 import { apiHeaders } from '../lib/clientStore';
 import {
   calculateOrderPricing,
@@ -418,22 +418,14 @@ export function CheckoutPage({
               />
             </div>
 
-            {risk && (
-              <div
-                className={`p-3 rounded-xl text-xs flex items-start gap-2.5 ${
-                  risk.level === 'low'
-                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                    : 'bg-amber-50 text-amber-900 border border-amber-200'
-                }`}
-              >
-                {risk.level === 'low' ? (
-                  <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
-                ) : (
-                  <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
-                )}
+            {risk && (risk.requirePartialAdvance || risk.level === 'blocked' || risk.level === 'high') && (
+              <div className="p-3 rounded-xl text-xs flex items-start gap-2.5 bg-amber-50 text-amber-900 border border-amber-200">
+                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
                 <div className="space-y-0.5">
                   <div className="font-semibold">
-                    Courier Delivery Ratio: {risk.courierSuccessRatePct}% · Risk: {risk.level.toUpperCase()}
+                    {risk.level === 'blocked'
+                      ? 'Cash on Delivery unavailable for this number'
+                      : 'Partial delivery advance required for this order'}
                   </div>
                   <div>{risk.reasons[0]}</div>
                 </div>
@@ -504,7 +496,15 @@ export function CheckoutPage({
               type="text"
               value={couponCode}
               onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
-              placeholder="Coupon code (FS100 / EID250)"
+              placeholder={
+                coupons.some((c) => c.active)
+                  ? `Coupon code (${coupons
+                      .filter((c) => c.active)
+                      .slice(0, 2)
+                      .map((c) => c.code)
+                      .join(' / ')})`
+                  : 'Enter coupon code'
+              }
               className="w-full px-3 py-2 rounded-lg border border-[#D5DFE6] text-xs font-mono"
             />
           </div>

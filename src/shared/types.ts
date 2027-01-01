@@ -438,6 +438,8 @@ export interface RiskAssessment {
   score: number;
   level: RiskLevel;
   courierSuccessRatePct: number;
+  hasOrderHistory?: boolean;
+  pastOrderCount?: number;
   requirePartialAdvance: boolean;
   reasons: string[];
 }

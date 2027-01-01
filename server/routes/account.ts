@@ -82,6 +82,7 @@ accountRouter.post(
     res.json(
       ok({
         sent: true,
+        phone: phone.local,
         provider: smsResult.provider,
         expiresInSeconds: 300,
       })
@@ -148,6 +149,12 @@ accountRouter.post(
       [customer] = await db.select().from(customers).where(eq(customers.id, custId)).limit(1);
     }
 
+    const addrRows = await db
+      .select()
+      .from(customerAddresses)
+      .where(eq(customerAddresses.customerId, customer.id))
+      .orderBy(desc(customerAddresses.isDefault), desc(customerAddresses.createdAt));
+
     const session = await createSession({
       kind: 'customer',
       subjectId: customer.id,
@@ -164,6 +171,16 @@ accountRouter.post(
           name: customer.name,
           email: customer.email,
           walletBalanceBdt: customer.walletBalanceBdt,
+          addresses: addrRows.map((a) => ({
+            id: a.id,
+            label: a.label,
+            recipientName: a.recipientName,
+            phone: a.phone,
+            district: a.district,
+            upazila: a.upazila,
+            address: a.address,
+            isDefault: a.isDefault,
+          })),
           createdAt: customer.createdAt.toISOString(),
         },
       })
@@ -182,7 +199,7 @@ accountRouter.post(
 );
 
 accountRouter.get(
-  '/account/me',
+  ['/account', '/account/me'],
   requireCustomer,
   asyncHandler(async (req, res) => {
     setPrivateNoStore(res);
@@ -274,7 +291,37 @@ accountRouter.patch(
         ...(body.email !== undefined ? { email: body.email } : {}),
       })
       .where(eq(customers.id, req.customer!.id));
-    res.json(ok({ updated: true }));
+
+    const [[customer], addrRows] = await Promise.all([
+      db.select().from(customers).where(eq(customers.id, req.customer!.id)).limit(1),
+      db
+        .select()
+        .from(customerAddresses)
+        .where(eq(customerAddresses.customerId, req.customer!.id))
+        .orderBy(desc(customerAddresses.isDefault), desc(customerAddresses.createdAt)),
+    ]);
+    if (!customer) throw new AppError(404, 'CUSTOMER_NOT_FOUND', 'Account not found.');
+
+    res.json(
+      ok({
+        id: customer.id,
+        phone: customer.phone,
+        name: customer.name,
+        email: customer.email,
+        walletBalanceBdt: customer.walletBalanceBdt,
+        addresses: addrRows.map((a) => ({
+          id: a.id,
+          label: a.label,
+          recipientName: a.recipientName,
+          phone: a.phone,
+          district: a.district,
+          upazila: a.upazila,
+          address: a.address,
+          isDefault: a.isDefault,
+        })),
+        createdAt: customer.createdAt.toISOString(),
+      })
+    );
   })
 );
 
@@ -313,7 +360,25 @@ accountRouter.post(
       address: body.address,
       isDefault: body.isDefault,
     });
-    res.status(201).json(ok({ id }));
+    const addrRows = await db
+      .select()
+      .from(customerAddresses)
+      .where(eq(customerAddresses.customerId, req.customer!.id))
+      .orderBy(desc(customerAddresses.isDefault), desc(customerAddresses.createdAt));
+    res.status(201).json(
+      ok(
+        addrRows.map((a) => ({
+          id: a.id,
+          label: a.label,
+          recipientName: a.recipientName,
+          phone: a.phone,
+          district: a.district,
+          upazila: a.upazila,
+          address: a.address,
+          isDefault: a.isDefault,
+        }))
+      )
+    );
   })
 );
 
@@ -330,7 +395,25 @@ accountRouter.delete(
           eq(customerAddresses.customerId, req.customer!.id)
         )
       );
-    res.json(ok({ deleted: true }));
+    const addrRows = await db
+      .select()
+      .from(customerAddresses)
+      .where(eq(customerAddresses.customerId, req.customer!.id))
+      .orderBy(desc(customerAddresses.isDefault), desc(customerAddresses.createdAt));
+    res.json(
+      ok(
+        addrRows.map((a) => ({
+          id: a.id,
+          label: a.label,
+          recipientName: a.recipientName,
+          phone: a.phone,
+          district: a.district,
+          upazila: a.upazila,
+          address: a.address,
+          isDefault: a.isDefault,
+        }))
+      )
+    );
   })
 );
 
@@ -350,6 +433,7 @@ accountRouter.post(
     const db = getDb();
     const id = `tkt-${crypto.randomUUID()}`;
     const ticketNo = `TKT-${Date.now().toString().slice(-6)}`;
+    const now = new Date();
     await db.insert(supportTickets).values({
       id,
       ticketNo,
@@ -360,8 +444,24 @@ accountRouter.post(
       category: body.category,
       message: body.message,
       status: 'open',
+      createdAt: now,
+      updatedAt: now,
     });
-    res.status(201).json(ok({ id, ticketNo }));
+    res.status(201).json(
+      ok({
+        id,
+        ticketNo,
+        userPhone: req.customer!.phone,
+        customerName: req.customer!.name,
+        subject: body.subject,
+        orderNo: body.orderNo || undefined,
+        category: body.category,
+        message: body.message,
+        status: 'open',
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+      })
+    );
   })
 );
 

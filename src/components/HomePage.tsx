@@ -177,8 +177,9 @@ export function HomePage({
         </section>
       )}
 
-      {/* 2. Influencer / Video Review Showcase Carousel (Signature SkyBuyBD section) */}
-      <section className="space-y-3">
+      {/* 2. Product Review & Unboxing Reels (only shown when real reels exist) */}
+      {videoReels.length > 0 && (
+        <section className="space-y-3">
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-base sm:text-lg font-bold text-[#11222B]">
@@ -248,6 +249,7 @@ export function HomePage({
           ))}
         </div>
       </section>
+      )}
 
       {/* 3. Ecosystem Banner + 4-Column Service Trust Strip */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">

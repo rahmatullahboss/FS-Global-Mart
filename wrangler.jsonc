@@ -19,6 +19,7 @@
   },
   "vars": {
     "NODE_ENV": "production",
+    "APP_ORIGIN": "https://fs-global-mart.rahmatullahzisan.workers.dev",
     "TRUST_PROXY": "true",
     "SESSION_COOKIE_SECURE": "true",
     "MEILI_INDEX_NAME": "products"

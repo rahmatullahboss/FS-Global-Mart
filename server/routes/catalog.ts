@@ -266,6 +266,7 @@ catalogRouter.post(
 
     const body = req.body as z.infer<typeof createReviewSchema>;
     const reviewId = `rev-${crypto.randomUUID()}`;
+    const createdAt = new Date();
     await db.insert(productReviews).values({
       id: reviewId,
       productId: prod.id,
@@ -273,6 +274,7 @@ catalogRouter.post(
       rating: body.rating,
       comment: body.comment,
       verifiedPurchase: false,
+      createdAt,
     });
 
     const [agg] = await db
@@ -295,6 +297,15 @@ catalogRouter.post(
     res.status(201).json(
       ok({
         id: reviewId,
+        review: {
+          id: reviewId,
+          productId: prod.id,
+          authorName: body.authorName,
+          rating: body.rating,
+          comment: body.comment,
+          verifiedPurchase: false,
+          createdAt: createdAt.toISOString(),
+        },
         ratingAvg: Number(agg?.avg ?? body.rating),
         reviewCount: agg?.count ?? 1,
       })
@@ -313,13 +324,24 @@ export async function renderSitemapXml(): Promise<string> {
     listCategoriesWithSubcategories(),
   ]);
 
-  const staticPaths = ['/', '/shop', '/categories', '/track', '/about', '/contact', '/policies'];
+  const staticPaths = [
+    '/',
+    '/products',
+    '/categories',
+    '/track',
+    '/delivery-info',
+    '/about',
+    '/contact',
+    '/privacy-policy',
+    '/return-refund-policy',
+    '/terms-conditions',
+  ];
   const urls: string[] = [
     ...staticPaths.map(
       (p) => `  <url><loc>${origin}${p}</loc><changefreq>daily</changefreq><priority>${p === '/' ? '1.0' : '0.8'}</priority></url>`
     ),
     ...prodRows.map(
-      (c) => `  <url><loc>${origin}/shop?category=${encodeURIComponent(c.slug)}</loc><changefreq>daily</changefreq><priority>0.8</priority></url>`
+      (c) => `  <url><loc>${origin}/shop/${encodeURIComponent(c.slug)}</loc><changefreq>daily</changefreq><priority>0.8</priority></url>`
     ),
     ...catRows.map(
       (p) =>

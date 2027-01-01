@@ -490,13 +490,15 @@ export function assessCodRisk(params: {
       score: 96,
       level: 'blocked',
       courierSuccessRatePct: 0,
+      hasOrderHistory: false,
+      pastOrderCount: 0,
       requirePartialAdvance: true,
       reasons: [params.blocklistEntry.reason || 'Phone is on the store fraud blocklist'],
     };
   }
 
   let score = 14;
-  let successRate = 92;
+  let successRate = 0;
 
   const totalPast = params.pastDeliveredCount + params.pastReturnedCount;
   const successThreshold = s.payments.riskSuccessRateThresholdPct ?? 60;
@@ -506,18 +508,18 @@ export function assessCodRisk(params: {
     if (successRate < successThreshold) {
       score += 54;
       reasons.push(
-        `Courier delivery success ratio (${successRate}%) is below store threshold (${successThreshold}%)`
+        `Store delivery success ratio (${successRate}%) is below store threshold (${successThreshold}%)`
       );
     } else if (successRate < 85) {
       score += 24;
-      reasons.push(`Moderate courier delivery success ratio (${successRate}%)`);
+      reasons.push(`Moderate store delivery success ratio (${successRate}%)`);
     } else {
       score -= 6;
-      reasons.push(`Verified repeat buyer (${successRate}% delivery rate)`);
+      reasons.push(`Verified repeat buyer (${successRate}% store delivery rate)`);
     }
   } else {
     score += 8;
-    reasons.push('First-time buyer — standard phone confirmation recommended');
+    reasons.push('First-time buyer — no prior store order history yet');
   }
 
   if ((params.pastCancelledCount ?? 0) >= 3) {
@@ -551,6 +553,8 @@ export function assessCodRisk(params: {
     score: bounded,
     level,
     courierSuccessRatePct: successRate,
+    hasOrderHistory: totalPast > 0,
+    pastOrderCount: totalPast,
     requirePartialAdvance,
     reasons,
   };
