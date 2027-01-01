@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -83,6 +83,45 @@ export function LandingFunnelView({
   const deliveryFee = resolved.totalFeeBdt;
   const total = subtotal - comboDiscount + deliveryFee;
 
+  const [idempotencyKey, setIdempotencyKey] = useState(
+    () => `lp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  );
+
+  useEffect(() => {
+    setIdempotencyKey(`lp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+  }, [selectedVariantId, selectedTierId]);
+
+  // Debounced incomplete checkout lead capture for landing-page funnel
+  useEffect(() => {
+    const parsed = validateAndNormalizeBdPhone(phone);
+    if (!parsed.valid || !variant) return;
+    const timer = setTimeout(() => {
+      void fetch('/api/v1/checkout/incomplete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId: `lp-${product.slug}-${parsed.local}`,
+          phone: parsed.local,
+          customerName: customerName || 'Funnel Shopper',
+          district,
+          address,
+          totalEstimateBdt: total,
+          cartSnapshot: [
+            {
+              productId: product.id,
+              variantId: variant.id,
+              titleEn: product.titleEn,
+              variantLabel: variant.label,
+              qty,
+              unitPriceBdt: variant.priceBdt,
+            },
+          ],
+        }),
+      }).catch(() => undefined);
+    }, 650);
+    return () => clearTimeout(timer);
+  }, [phone, customerName, district, address, total, variant, product.id, product.slug, product.titleEn, qty]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
@@ -99,7 +138,7 @@ export function LandingFunnelView({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Idempotency-Key': `lp-${Date.now()}-${phone}`,
+          'Idempotency-Key': idempotencyKey,
         },
         body: JSON.stringify({
           channel: 'landing_page',

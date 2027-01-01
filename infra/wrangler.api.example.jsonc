@@ -1,7 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "fs-global-mart-api",
-  "main": "src/index.ts",
+  "main": "server.ts",
   "compatibility_date": "2026-12-29",
   "compatibility_flags": ["nodejs_compat"],
   "placement": {
@@ -14,7 +14,8 @@
   "hyperdrive": [
     {
       "binding": "HYPERDRIVE",
-      "id": "<HYPERDRIVE_PG19_PROD_ID>"
+      "id": "<HYPERDRIVE_PG19_PROD_ID>",
+      "localConnectionString": "postgres://fsg_user:replace_me@127.0.0.1:5432/fs_global_mart"
     }
   ],
   "vpc_services": [
@@ -31,12 +32,6 @@
     {
       "binding": "R2_PRIVATE",
       "bucket_name": "fs-private-vault"
-    }
-  ],
-  "kv_namespaces": [
-    {
-      "binding": "KV_RISK_CACHE",
-      "id": "<KV_RISK_CACHE_ID>"
     }
   ],
   "queues": {

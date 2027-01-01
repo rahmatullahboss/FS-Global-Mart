@@ -92,6 +92,16 @@ export function CheckoutPage({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmedOrder, setConfirmedOrder] = useState<OrderRecord | null>(null);
+  const [honeypot, setHoneypot] = useState('');
+  const [idempotencyKey, setIdempotencyKey] = useState(
+    () => `chk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  );
+
+  // Regenerate idempotencyKey only when the cart contents change
+  const cartSignature = activeItems.map((i) => `${i.variantId}:${i.qty}`).join('|');
+  useEffect(() => {
+    setIdempotencyKey(`chk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+  }, [cartSignature]);
 
   const selectedDistrictObj =
     ALL_BD_DISTRICTS.find((d) => d.district === district) ?? ALL_BD_DISTRICTS[0]!;
@@ -247,15 +257,17 @@ export function CheckoutPage({
 
   const handlePlaceOrder = async (e: FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setSubmitting(true);
     setError(null);
-    const idempotencyKey = `chk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     try {
       const res = await fetch('/api/v1/checkout', {
         method: 'POST',
+        credentials: 'include',
         headers: apiHeaders({ 'Idempotency-Key': idempotencyKey }),
         body: JSON.stringify({
           idempotencyKey,
+          website: honeypot,
           channel: 'storefront',
           customerName: name,
           phone,
@@ -291,6 +303,16 @@ export function CheckoutPage({
       </div>
 
       <form onSubmit={handlePlaceOrder} className="grid lg:grid-cols-[minmax(0,1fr)_380px] gap-6 items-start">
+        <input
+          type="text"
+          name="website"
+          tabIndex={-1}
+          autoComplete="off"
+          value={honeypot}
+          onChange={(e) => setHoneypot(e.target.value)}
+          className="sr-only"
+          aria-hidden="true"
+        />
         <div className="space-y-5">
           {/* Saved Address Quick Picker */}
           {user && user.addresses.length > 0 && (

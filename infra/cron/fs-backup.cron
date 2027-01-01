@@ -1,0 +1,5 @@
+# FS Global Mart — Daily Encrypted PostgreSQL Backup to Cloudflare R2
+# Install via: sudo cp infra/cron/fs-backup.cron /etc/cron.d/fs-backup
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+15 3 * * * root set -a && source /etc/fs-global-mart/backup.env && set +a && /opt/fs-global-mart/infra/scripts/backup-to-r2.sh >> /var/log/fs-backup.log 2>&1

@@ -1,7 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Filter, SlidersHorizontal, X } from 'lucide-react';
-import { filterAndSortProducts } from '../shared/bd';
-import type { AvailabilityMode, CategoryItem, Locale, Product } from '../shared/types';
+import type {
+  AvailabilityMode,
+  CategoryItem,
+  Locale,
+  Product,
+  ProductFacets,
+} from '../shared/types';
 import { ProductCard } from './ProductCard';
 
 interface ShopPageProps {
@@ -10,11 +15,13 @@ interface ShopPageProps {
   subcategorySlug?: string;
   query?: string;
   categories: CategoryItem[];
-  products: Product[];
+  products?: Product[];
   wishlist: string[];
   onToggleWishlist: (productId: string) => void;
   onNavigate: (path: string) => void;
 }
+
+const PAGE_LIMIT = 16;
 
 export function ShopPage({
   locale,
@@ -22,57 +29,122 @@ export function ShopPage({
   subcategorySlug,
   query,
   categories,
-  products,
   wishlist,
   onToggleWishlist,
   onNavigate,
 }: ShopPageProps) {
   const [selectedBrand, setSelectedBrand] = useState('all');
+  const [selectedSize, setSelectedSize] = useState('all');
+  const [selectedColor, setSelectedColor] = useState('all');
   const [availability, setAvailability] = useState<AvailabilityMode | 'all'>('all');
   const [minPrice, setMinPrice] = useState('');
   const [maxPrice, setMaxPrice] = useState('');
   const [inStockOnly, setInStockOnly] = useState(false);
   const [flashSaleOnly, setFlashSaleOnly] = useState(false);
   const [freeDeliveryOnly, setFreeDeliveryOnly] = useState(false);
-  const [sortBy, setSortBy] = useState<'popular' | 'price_asc' | 'price_desc' | 'rating' | 'newest'>('popular');
+  const [sortBy, setSortBy] = useState<'popular' | 'price-asc' | 'price-desc' | 'rating' | 'newest'>('popular');
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
-  const [pageSize, setPageSize] = useState(12);
+  const [page, setPage] = useState(1);
+
+  const [items, setItems] = useState<Product[]>([]);
+  const [total, setTotal] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [facets, setFacets] = useState<ProductFacets>({
+    brands: {},
+    sizes: {},
+    colors: {},
+    categories: {},
+  });
+  const [loading, setLoading] = useState(true);
+  const [engine, setEngine] = useState<string>('postgres');
 
   useEffect(() => {
-    setPageSize(12);
+    setPage(1);
     setSelectedBrand('all');
+    setSelectedSize('all');
+    setSelectedColor('all');
   }, [categorySlug, subcategorySlug, query]);
+
+  // Server-side catalog query with debouncing & AbortController (scales to 20,000+ SKUs)
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setLoading(true);
+      try {
+        const params = new URLSearchParams();
+        if (query) params.set('q', query);
+        if (categorySlug) params.set('category', categorySlug);
+        if (subcategorySlug) params.set('subcategory', subcategorySlug);
+        if (selectedBrand !== 'all') params.set('brand', selectedBrand);
+        if (selectedSize !== 'all') params.set('size', selectedSize);
+        if (selectedColor !== 'all') params.set('color', selectedColor);
+        if (availability !== 'all') params.set('availability', availability);
+        if (minPrice) params.set('minPrice', minPrice);
+        if (maxPrice) params.set('maxPrice', maxPrice);
+        if (inStockOnly) params.set('inStock', 'true');
+        if (flashSaleOnly) params.set('flashSale', 'true');
+        if (freeDeliveryOnly) params.set('freeDelivery', 'true');
+        params.set('sort', sortBy);
+        params.set('page', String(page));
+        params.set('limit', String(PAGE_LIMIT));
+
+        const res = await fetch(`/api/v1/products?${params.toString()}`, {
+          signal: controller.signal,
+        });
+        const json = await res.json();
+        const payload = json?.data ?? json;
+        if (Array.isArray(payload?.items)) {
+          setItems(payload.items);
+          setTotal(Number(payload.total ?? payload.items.length));
+          setHasMore(Boolean(payload.hasMore));
+          if (payload.facets) setFacets(payload.facets);
+          if (payload.engine) setEngine(payload.engine);
+        } else if (Array.isArray(payload)) {
+          setItems(payload);
+          setTotal(Number(json?.meta?.total ?? payload.length));
+          setHasMore(Boolean(json?.meta?.hasMore));
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name !== 'AbortError') {
+          console.warn('Catalog query error:', err);
+        }
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    }, 180);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    query,
+    categorySlug,
+    subcategorySlug,
+    selectedBrand,
+    selectedSize,
+    selectedColor,
+    availability,
+    minPrice,
+    maxPrice,
+    inStockOnly,
+    flashSaleOnly,
+    freeDeliveryOnly,
+    sortBy,
+    page,
+  ]);
 
   const activeCategory = categories.find((c) => c.slug === categorySlug);
   const activeSub = activeCategory?.subCategories.find((s) => s.slug === subcategorySlug);
 
-  const brands = useMemo(() => {
-    const base = categorySlug ? products.filter((p) => p.categorySlug === categorySlug) : products;
-    return Array.from(new Set(base.map((p) => p.brand))).sort();
-  }, [products, categorySlug]);
-
-  const filtered = useMemo(
-    () =>
-      filterAndSortProducts(products, {
-        q: query,
-        category: categorySlug ?? 'all',
-        subcategory: subcategorySlug ?? 'all',
-        brand: selectedBrand,
-        availability,
-        minPrice: minPrice ? Number(minPrice) : undefined,
-        maxPrice: maxPrice ? Number(maxPrice) : undefined,
-        inStockOnly,
-        flashSaleOnly,
-        freeDeliveryOnly,
-        sort: sortBy,
-      }),
-    [products, query, categorySlug, subcategorySlug, selectedBrand, availability, minPrice, maxPrice, inStockOnly, flashSaleOnly, freeDeliveryOnly, sortBy]
-  );
-
-  const visible = filtered.slice(0, pageSize);
+  const brandEntries = Object.entries(facets.brands).sort((a, b) => b[1] - a[1]);
+  const sizeEntries = Object.entries(facets.sizes).sort((a, b) => b[1] - a[1]);
+  const colorEntries = Object.entries(facets.colors).sort((a, b) => b[1] - a[1]);
 
   const resetFilters = () => {
     setSelectedBrand('all');
+    setSelectedSize('all');
+    setSelectedColor('all');
     setAvailability('all');
     setMinPrice('');
     setMaxPrice('');
@@ -80,6 +152,7 @@ export function ShopPage({
     setFlashSaleOnly(false);
     setFreeDeliveryOnly(false);
     setSortBy('popular');
+    setPage(1);
     onNavigate('/products');
   };
 
@@ -102,13 +175,18 @@ export function ShopPage({
               key={cat.slug}
               type="button"
               onClick={() => onNavigate(`/shop/${cat.slug}`)}
-              className={`w-full text-left px-2.5 py-1.5 rounded-lg ${
+              className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between ${
                 categorySlug === cat.slug
                   ? 'bg-[#E6F4F7] text-[#06718B] font-semibold'
                   : 'text-[#425560] hover:bg-[#F4F6F8]'
               }`}
             >
-              {locale === 'bn' ? cat.nameBn : cat.nameEn}
+              <span>{locale === 'bn' ? cat.nameBn : cat.nameEn}</span>
+              {facets.categories[cat.slug] !== undefined && (
+                <span className="text-[10px] text-[#7B8E99] tabular-nums">
+                  {facets.categories[cat.slug]}
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -145,86 +223,175 @@ export function ShopPage({
         </div>
       )}
 
-      <div className="space-y-2 border-t border-[#EEF3F6] pt-4">
-        <div className="font-bold text-[#11222B]">Availability</div>
-        <select
-          aria-label="Filter by availability"
-          value={availability}
-          onChange={(e) => setAvailability(e.target.value as AvailabilityMode | 'all')}
-          className="w-full px-2.5 py-2 rounded-lg border border-[#D5DFE6] bg-white"
-        >
-          <option value="all">All Items</option>
-          <option value="ready_stock">Ready Stock (24–48h)</option>
-          <option value="pre_order">Pre-Order (3–5 days)</option>
-        </select>
-      </div>
+      {/* Size Facet */}
+      {sizeEntries.length > 0 && (
+        <div className="space-y-2 border-t border-[#EEF3F6] pt-4">
+          <div className="font-bold text-[#11222B]">Size</div>
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedSize('all');
+                setPage(1);
+              }}
+              className={`px-2.5 py-1 rounded-md border text-[11px] font-medium ${
+                selectedSize === 'all'
+                  ? 'bg-[#06718B] text-white border-[#06718B]'
+                  : 'bg-white text-[#425560] border-[#D5DFE6] hover:border-[#06718B]'
+              }`}
+            >
+              All
+            </button>
+            {sizeEntries.map(([size, count]) => (
+              <button
+                key={size}
+                type="button"
+                onClick={() => {
+                  setSelectedSize(size);
+                  setPage(1);
+                }}
+                className={`px-2.5 py-1 rounded-md border text-[11px] font-medium ${
+                  selectedSize === size
+                    ? 'bg-[#06718B] text-white border-[#06718B]'
+                    : 'bg-white text-[#425560] border-[#D5DFE6] hover:border-[#06718B]'
+                }`}
+              >
+                {size} <span className="opacity-70">({count})</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
+      {/* Color Facet */}
+      {colorEntries.length > 0 && (
+        <div className="space-y-2 border-t border-[#EEF3F6] pt-4">
+          <div className="font-bold text-[#11222B]">Color</div>
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedColor('all');
+                setPage(1);
+              }}
+              className={`px-2.5 py-1 rounded-md border text-[11px] font-medium ${
+                selectedColor === 'all'
+                  ? 'bg-[#06718B] text-white border-[#06718B]'
+                  : 'bg-white text-[#425560] border-[#D5DFE6] hover:border-[#06718B]'
+              }`}
+            >
+              All
+            </button>
+            {colorEntries.map(([color, count]) => (
+              <button
+                key={color}
+                type="button"
+                onClick={() => {
+                  setSelectedColor(color);
+                  setPage(1);
+                }}
+                className={`px-2.5 py-1 rounded-md border text-[11px] font-medium ${
+                  selectedColor === color
+                    ? 'bg-[#06718B] text-white border-[#06718B]'
+                    : 'bg-white text-[#425560] border-[#D5DFE6] hover:border-[#06718B]'
+                }`}
+              >
+                {color} <span className="opacity-70">({count})</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Brand Facet */}
+      {brandEntries.length > 0 && (
+        <div className="space-y-2 border-t border-[#EEF3F6] pt-4">
+          <div className="font-bold text-[#11222B]">Brand</div>
+          <select
+            value={selectedBrand}
+            onChange={(e) => {
+              setSelectedBrand(e.target.value);
+              setPage(1);
+            }}
+            className="w-full h-9 px-2.5 rounded-lg border border-[#D5DFE6] bg-white"
+          >
+            <option value="all">All Brands</option>
+            {brandEntries.map(([brand, count]) => (
+              <option key={brand} value={brand}>
+                {brand} ({count})
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      {/* Price Range */}
       <div className="space-y-2 border-t border-[#EEF3F6] pt-4">
         <div className="font-bold text-[#11222B]">Price Range (BDT)</div>
         <div className="grid grid-cols-2 gap-2">
           <input
             type="number"
-            min="0"
-            placeholder="Min ৳"
+            min={0}
             value={minPrice}
-            onChange={(e) => setMinPrice(e.target.value)}
-            className="w-full px-2.5 py-1.5 rounded-lg border border-[#D5DFE6] tabular-nums"
+            onChange={(e) => {
+              setMinPrice(e.target.value);
+              setPage(1);
+            }}
+            placeholder="Min ৳"
+            className="h-9 px-2.5 rounded-lg border border-[#D5DFE6]"
           />
           <input
             type="number"
-            min="0"
-            placeholder="Max ৳"
+            min={0}
             value={maxPrice}
-            onChange={(e) => setMaxPrice(e.target.value)}
-            className="w-full px-2.5 py-1.5 rounded-lg border border-[#D5DFE6] tabular-nums"
+            onChange={(e) => {
+              setMaxPrice(e.target.value);
+              setPage(1);
+            }}
+            placeholder="Max ৳"
+            className="h-9 px-2.5 rounded-lg border border-[#D5DFE6]"
           />
         </div>
       </div>
 
+      {/* Availability & Toggles */}
       <div className="space-y-2 border-t border-[#EEF3F6] pt-4">
-        <div className="font-bold text-[#11222B]">Brand / Supplier</div>
-        <select
-          aria-label="Filter by brand"
-          value={selectedBrand}
-          onChange={(e) => setSelectedBrand(e.target.value)}
-          className="w-full px-2.5 py-2 rounded-lg border border-[#D5DFE6] bg-white"
-        >
-          <option value="all">All Brands</option>
-          {brands.map((b) => (
-            <option key={b} value={b}>
-              {b}
-            </option>
-          ))}
-        </select>
-      </div>
-
-      <div className="space-y-2 pt-2 border-t border-[#EEF3F6]">
+        <div className="font-bold text-[#11222B]">Filters</div>
         <label className="flex items-center gap-2 cursor-pointer">
           <input
             type="checkbox"
             checked={inStockOnly}
-            onChange={(e) => setInStockOnly(e.target.checked)}
-            className="rounded border-[#C1CFD7] accent-[#06718B]"
+            onChange={(e) => {
+              setInStockOnly(e.target.checked);
+              setPage(1);
+            }}
+            className="rounded border-[#D5DFE6] text-[#06718B]"
           />
-          <span className="font-medium text-[#2B3E48]">In stock now</span>
+          <span>In Stock Only</span>
         </label>
         <label className="flex items-center gap-2 cursor-pointer">
           <input
             type="checkbox"
             checked={flashSaleOnly}
-            onChange={(e) => setFlashSaleOnly(e.target.checked)}
-            className="rounded border-[#C1CFD7] accent-[#06718B]"
+            onChange={(e) => {
+              setFlashSaleOnly(e.target.checked);
+              setPage(1);
+            }}
+            className="rounded border-[#D5DFE6] text-[#06718B]"
           />
-          <span className="font-medium text-[#2B3E48]">Flash Sale deals</span>
+          <span>Flash Sale</span>
         </label>
         <label className="flex items-center gap-2 cursor-pointer">
           <input
             type="checkbox"
             checked={freeDeliveryOnly}
-            onChange={(e) => setFreeDeliveryOnly(e.target.checked)}
-            className="rounded border-[#C1CFD7] accent-[#06718B]"
+            onChange={(e) => {
+              setFreeDeliveryOnly(e.target.checked);
+              setPage(1);
+            }}
+            className="rounded border-[#D5DFE6] text-[#06718B]"
           />
-          <span className="font-medium text-[#2B3E48]">Free delivery eligible</span>
+          <span>Free Delivery</span>
         </label>
       </div>
 
@@ -233,73 +400,33 @@ export function ShopPage({
         onClick={resetFilters}
         className="w-full py-2 rounded-lg border border-[#D5DFE6] text-[#425560] font-semibold hover:bg-[#F4F6F8]"
       >
-        Clear All Filters
+        Reset All Filters
       </button>
     </div>
   );
 
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_LIMIT));
+
   return (
-    <div className="max-w-[1280px] mx-auto px-4 lg:px-6 py-5 space-y-5">
-      {/* Breadcrumb & Header */}
-      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#E4EBF0] pb-4">
+    <div className="max-w-[1280px] mx-auto px-4 lg:px-6 py-6 space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E4EBF0] pb-4">
         <div>
-          <nav className="text-xs text-[#6B7E89] mb-1 flex flex-wrap items-center gap-1">
-            <a
-              href="/"
-              onClick={(e) => {
-                e.preventDefault();
-                onNavigate('/');
-              }}
-              className="hover:text-[#06718B]"
-            >
-              Home
-            </a>
-            <span>/</span>
-            <a
-              href="/products"
-              onClick={(e) => {
-                e.preventDefault();
-                onNavigate('/products');
-              }}
-              className="hover:text-[#06718B]"
-            >
-              Products
-            </a>
-            {activeCategory && (
-              <>
-                <span>/</span>
-                <a
-                  href={`/shop/${activeCategory.slug}`}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    onNavigate(`/shop/${activeCategory.slug}`);
-                  }}
-                  className="hover:text-[#06718B]"
-                >
-                  {activeCategory.nameEn}
-                </a>
-              </>
-            )}
-            {activeSub && (
-              <>
-                <span>/</span>
-                <span className="text-[#11222B] font-medium">{activeSub.nameEn}</span>
-              </>
-            )}
-          </nav>
           <h1 className="text-xl sm:text-2xl font-bold text-[#11222B]">
             {query
               ? `Search: "${query}"`
               : activeSub
-                ? activeSub.nameEn
+                ? locale === 'bn'
+                  ? activeSub.nameBn
+                  : activeSub.nameEn
                 : activeCategory
                   ? locale === 'bn'
                     ? activeCategory.nameBn
                     : activeCategory.nameEn
                   : 'All Products'}
           </h1>
-          <p className="text-xs text-[#5A6D78] tabular-nums mt-0.5">
-            {filtered.length} products found
+          <p className="text-xs text-[#5A6D78] mt-0.5 tabular-nums">
+            {loading ? 'Loading catalog...' : `${total.toLocaleString()} items found`} · Engine:{' '}
+            <span className="uppercase font-mono">{engine}</span>
           </p>
         </div>
 
@@ -309,90 +436,107 @@ export function ShopPage({
             onClick={() => setMobileFilterOpen(true)}
             className="lg:hidden inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D5DFE6] bg-white text-xs font-semibold"
           >
-            <SlidersHorizontal className="w-3.5 h-3.5 text-[#06718B]" />
+            <Filter className="w-3.5 h-3.5" />
             Filters
           </button>
-          <select
-            aria-label="Sort products"
-            value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
-            className="px-3 py-2 rounded-lg border border-[#D5DFE6] bg-white text-xs font-medium text-[#11222B]"
-          >
-            <option value="popular">Best Selling</option>
-            <option value="newest">Newest Arrivals</option>
-            <option value="rating">Top Rated</option>
-            <option value="price_asc">Price: Low to High</option>
-            <option value="price_desc">Price: High to Low</option>
-          </select>
+
+          <div className="inline-flex items-center gap-1.5 text-xs">
+            <SlidersHorizontal className="w-3.5 h-3.5 text-[#5A6D78]" />
+            <select
+              value={sortBy}
+              onChange={(e) => {
+                setSortBy(e.target.value as typeof sortBy);
+                setPage(1);
+              }}
+              className="h-9 px-2.5 rounded-lg border border-[#D5DFE6] bg-white text-xs font-medium"
+            >
+              <option value="popular">Most Popular</option>
+              <option value="newest">Newest Arrivals</option>
+              <option value="price-asc">Price: Low to High</option>
+              <option value="price-desc">Price: High to Low</option>
+              <option value="rating">Top Rated</option>
+            </select>
+          </div>
         </div>
       </div>
 
-      {/* Faceted Layout */}
-      <div className="grid lg:grid-cols-[240px_minmax(0,1fr)] gap-6 items-start">
-        <aside className="hidden lg:block bg-white rounded-xl border border-[#E4EBF0] p-4 sticky top-[116px]">
-          <div className="flex items-center gap-2 text-sm font-bold text-[#11222B] pb-3 mb-3 border-b border-[#EEF3F6]">
-            <Filter className="w-4 h-4 text-[#06718B]" />
-            Filters
-          </div>
+      <div className="grid lg:grid-cols-[260px_minmax(0,1fr)] gap-6 items-start">
+        <aside className="hidden lg:block bg-white rounded-2xl border border-[#E4EBF0] p-4 sticky top-[116px]">
           {filterPanel}
         </aside>
 
-        <div className="space-y-5 min-w-0">
-          {visible.length === 0 ? (
-            <div className="bg-white rounded-xl border border-[#E4EBF0] p-12 text-center space-y-3">
-              <div className="text-base font-bold text-[#11222B]">No matching products</div>
-              <p className="text-xs text-[#5A6D78]">
-                Try removing a price or offer filter, or search in Banglish (juta, ghori, bag, panjabi).
-              </p>
+        <div className="space-y-6">
+          {loading ? (
+            <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4">
+              {Array.from({ length: 8 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  className="aspect-[3/4] rounded-2xl bg-white border border-[#E4EBF0] animate-pulse"
+                />
+              ))}
+            </div>
+          ) : items.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-[#E4EBF0] p-12 text-center space-y-3">
+              <p className="text-sm font-semibold text-[#11222B]">No products match your filters.</p>
               <button
                 type="button"
                 onClick={resetFilters}
                 className="px-4 py-2 rounded-lg bg-[#06718B] text-white text-xs font-semibold"
               >
-                Reset All Filters
+                Clear Filters
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3.5">
-              {visible.map((product) => (
-                <ProductCard
-                  key={product.id}
-                  product={product}
-                  locale={locale}
-                  wished={wishlist.includes(product.id)}
-                  onToggleWishlist={onToggleWishlist}
-                  onOpenProduct={(slug) => onNavigate(`/product/${slug}`)}
-                />
-              ))}
-            </div>
-          )}
+            <>
+              <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4">
+                {items.map((product) => (
+                  <ProductCard
+                    key={product.id}
+                    product={product}
+                    locale={locale}
+                    wished={wishlist.includes(product.id)}
+                    onToggleWishlist={onToggleWishlist}
+                    onOpenProduct={(slug) => onNavigate(`/product/${slug}`)}
+                  />
+                ))}
+              </div>
 
-          {visible.length < filtered.length && (
-            <div className="flex justify-center pt-2">
-              <button
-                type="button"
-                onClick={() => setPageSize((s) => s + 12)}
-                className="px-7 py-2.5 rounded-full bg-white border border-[#06718B] text-[#06718B] text-sm font-semibold hover:bg-[#06718B] hover:text-white transition-colors"
-              >
-                Load More ({filtered.length - visible.length} remaining)
-              </button>
-            </div>
+              {totalPages > 1 && (
+                <div className="flex items-center justify-center gap-2 pt-2">
+                  <button
+                    type="button"
+                    disabled={page <= 1}
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    className="px-3.5 py-2 rounded-lg border border-[#D5DFE6] bg-white text-xs font-semibold disabled:opacity-40"
+                  >
+                    Previous
+                  </button>
+                  <span className="text-xs font-medium text-[#5A6D78] tabular-nums">
+                    Page {page} of {totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!hasMore && page >= totalPages}
+                    onClick={() => setPage((p) => p + 1)}
+                    className="px-3.5 py-2 rounded-lg border border-[#D5DFE6] bg-white text-xs font-semibold disabled:opacity-40"
+                  >
+                    Next
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>
 
-      {/* Mobile Filters Drawer */}
       {mobileFilterOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex bg-black/50">
-          <div className="w-72 max-w-[85vw] bg-white h-full p-4 overflow-y-auto flex flex-col gap-4">
-            <div className="flex items-center justify-between border-b border-[#EEF3F6] pb-3">
-              <span className="font-bold text-sm">Filter Products</span>
-              <button
-                type="button"
-                onClick={() => setMobileFilterOpen(false)}
-                aria-label="Close filters"
-              >
-                <X className="w-5 h-5 text-[#5A6D78]" />
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div className="fixed inset-0 bg-slate-950/40" onClick={() => setMobileFilterOpen(false)} />
+          <div className="relative z-10 w-80 max-w-[85vw] bg-white h-full overflow-y-auto p-5 space-y-4">
+            <div className="flex items-center justify-between border-b border-[#E4EBF0] pb-3">
+              <span className="font-bold text-sm">Filter Catalog</span>
+              <button type="button" onClick={() => setMobileFilterOpen(false)}>
+                <X className="w-4 h-4" />
               </button>
             </div>
             {filterPanel}

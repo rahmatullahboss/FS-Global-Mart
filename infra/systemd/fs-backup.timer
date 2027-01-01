@@ -1,0 +1,10 @@
+[Unit]
+Description=Run FS Global Mart Daily Encrypted PostgreSQL Backup to R2 (03:15 UTC / 09:15 BDT)
+
+[Timer]
+OnCalendar=*-*-* 03:15:00 UTC
+RandomizedDelaySec=5m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

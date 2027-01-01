@@ -1,60 +1,51 @@
-# 03. Database Schema & ERD — PostgreSQL 19 (PG18+ Compatible) + Drizzle ORM
+# 03 — Database Schema & ERD (PostgreSQL 19 + Drizzle ORM)
 
-> **Why PostgreSQL 18/19:** Uses native time-ordered **`uuidv7()`** primary keys (zero random UUIDv4 B-tree fragmentation across 20,000+ SKUs / 100,000+ variants), **Asynchronous I/O (`io_method = io_uring`)**, **LZ4 default TOAST compression**, **PG19 `INSERT ... ON CONFLICT DO SELECT`** for single-roundtrip atomic idempotency, **`REPACK (CONCURRENTLY)`** zero-lock bloat cleanup, and **`WAIT FOR LSN`** for read-replica consistency.
+All persistent state lives in PostgreSQL 19 (`server/db/schema.ts`, initial SQL migration in `drizzle/0000_initial.sql`). File-based JSON persistence has been completely eliminated.
 
-## 1. Core Entity Relationships
+## Normalized Tables (30 Tables)
+1. **Catalog & Merchandising**
+   - `categories` (`id`, `slug UNIQUE`, `name_en`, `name_bn`, `icon`, `sort_order`, `is_active`)
+   - `subcategories` (`id`, `category_id FK`, `slug UNIQUE`, `name_en`, `name_bn`, `sort_order`)
+   - `brands` (`id`, `slug UNIQUE`, `name_en`, `name_bn`, `logo_url`)
+   - `products` (`id`, `slug UNIQUE`, `category_id FK`, `subcategory_id FK`, `brand_id FK`, `title_en`, `title_bn`, `short_desc_en`, `short_desc_bn`, `description_en`, `description_bn`, `price_bdt`, `compare_at_bdt`, `cost_bdt`, `status`, `availability`, `is_featured`, `is_trending`, `is_flash_sale`, `free_delivery`, `sold_count`, `rating_avg`, `review_count`, `banglish_tokens`, `specs_json JSONB`, `created_at`, `updated_at`)
+   - `product_variants` (`id`, `product_id FK`, `sku UNIQUE`, `size`, `color`, `label`, `price_bdt`, `compare_at_bdt`, `cost_bdt`, `stock_qty CHECK (stock_qty >= 0)`, `low_stock_threshold`, `is_active`)
+   - `product_media` (`id`, `product_id FK`, `url`, `card_url`, `thumb_url`, `alt_en`, `alt_bn`, `sort_order`, `is_primary`)
+   - `combo_tiers` (`id`, `product_id FK`, `min_qty`, `discount_bdt`, `label_en`, `label_bn`)
+   - `product_reviews` (`id`, `product_id FK`, `customer_name`, `rating`, `comment`, `verified_purchase`, `created_at`)
+   - `hero_slides` (`id`, `title_en`, `title_bn`, `subtitle_en`, `subtitle_bn`, `badge_en`, `badge_bn`, `cta_en`, `cta_bn`, `cta_link`, `image_url`, `sort_order`, `is_active`)
+   - `store_settings` (`id`, `payload JSONB`, `updated_at`)
+   - `coupons` (`id`, `code UNIQUE`, `type`, `value`, `min_order_bdt`, `max_discount_bdt`, `active`, `usage_count`, `usage_limit`, `expires_at`, `description_en`, `description_bn`)
 
-```
-categories ──< products ──< product_variants ──< stock_movements (append-only ledger)
-                  │                │
-                  ├──< combo_tiers ├──< combo_items (bundle constituents)
-                  └──< product_media
+2. **Identity, Sessions & RBAC**
+   - `customers` (`id`, `phone UNIQUE`, `name`, `email`, `password_hash`, `created_at`, `updated_at`)
+   - `customer_addresses` (`id`, `customer_id FK`, `label`, `district`, `upazila`, `address`, `is_default`)
+   - `admin_users` (`id`, `name`, `email UNIQUE`, `password_hash`, `role` (`owner` | `manager` | `staff`), `is_active`, `created_at`)
+   - `sessions` (`id`, `token_hash UNIQUE` (SHA-256 only), `principal_type` (`admin` | `customer`), `principal_id`, `expires_at`, `created_at`)
 
-customers ──< orders ──< order_items
-    │            ├──< order_call_logs
-    │            ├──< courier_shipments ──< cod_settlement_lines
-    │            └──< return_records (mandatory RTO reason)
-    └──< incomplete_checkouts
+3. **Orders, Inventory & Anti-Fraud**
+   - `orders` (`id`, `order_no UNIQUE`, `channel`, `customer_id`, `customer_name`, `phone`, `district`, `upazila`, `address`, `delivery_zone`, `payment_method`, `payment_status`, `status`, `subtotal_bdt`, `combo_discount_bdt`, `coupon_code`, `coupon_discount_bdt`, `delivery_fee_bdt`, `total_bdt`, `risk_score`, `risk_level`, `risk_reasons JSONB`, `courier`, `tracking_code`, `consignment_id`, `stock_restocked`, `cart_hash`, `created_at`, `updated_at`)
+   - `order_items` (`id`, `order_id FK`, `product_id`, `variant_id`, `sku`, `title_en`, `title_bn`, `variant_label`, `unit_price_bdt`, `qty`, `combo_discount_bdt`, `line_total_bdt`, `image`)
+   - `order_call_logs` (`id`, `order_id FK`, `actor`, `outcome`, `note`, `created_at`)
+   - `incomplete_checkouts` (`id`, `phone`, `customer_name`, `district`, `upazila`, `address`, `items JSONB`, `total_bdt`, `source`, `status`, `updated_at`, `created_at`)
+   - `stock_movements` (`id`, `variant_id FK`, `product_id`, `sku`, `delta`, `balance_after`, `reason`, `reference_id`, `actor`, `note`, `created_at`)
+   - `idempotency_keys` (`key PK`, `order_id`, `response_json JSONB`, `created_at`)
+   - `fraud_blocklist` (`id`, `phone UNIQUE`, `reason`, `added_by`, `created_at`)
 
-users (RBAC) ──< audit_logs
-domain_events_outbox ──> Cloudflare Queue
-gateway_credentials (AES-256-GCM encrypted)
-```
+4. **Courier, COD Settlement, Support & Infrastructure**
+   - `courier_shipments` (`id`, `order_id FK`, `courier`, `consignment_id`, `tracking_code`, `status`, `cod_amount_bdt`, `delivery_fee_bdt`, `raw_response JSONB`, `created_at`, `updated_at`)
+   - `courier_webhook_events` (`id`, `courier`, `event_hash UNIQUE`, `consignment_id`, `order_no`, `status`, `payload JSONB`, `processed_at`)
+   - `cod_settlement_batches` (`id`, `courier`, `batch_ref`, `total_cod_bdt`, `courier_fee_bdt`, `net_payout_bdt`, `order_count`, `status`, `settled_at`, `created_at`)
+   - `support_tickets` (`id`, `ticket_no UNIQUE`, `order_no`, `phone`, `subject`, `message`, `status`, `resolution_note`, `created_at`, `updated_at`)
+   - `contact_inquiries` (`id`, `name`, `phone`, `email`, `message`, `status`, `created_at`)
+   - `rate_limit_buckets` (`key PK`, `count`, `reset_at`)
+   - `domain_events_outbox` (`id`, `event_type`, `aggregate_id`, `payload JSONB`, `status`, `attempts`, `last_error`, `created_at`, `processed_at`)
 
-## 2. Key Tables & Indexing Strategy (20,000+ SKUs / 100,000+ Variants)
-
-### `products`
-- Primary key: **`id uuid PRIMARY KEY DEFAULT uuidv7()`** (PG18+ native, sequential B-tree inserts).
-- Columns: `slug text UNIQUE`, `title_en text`, `title_bn text`, `category_id uuid FK`, `brand_id uuid FK`, `product_type enum('simple','variable','digital','combo')`, `description_html text`, `size_chart_json jsonb`, `video_url text`, `specs_json jsonb`, `min_price_bdt int`, `max_price_bdt int`, `rating_avg numeric(3,2)`, `sold_count int`, `repurchase_pct smallint`, `free_delivery bool`, `status enum('draft','active','archived')`, `created_at timestamptz`, `updated_at timestamptz`.
-- Indexes:
-  - `idx_products_cat_status_created` (`category_id`, `status`, `created_at DESC`, `id DESC`) — zero-`OFFSET` cursor pagination.
-  - `idx_products_specs_gin` (`USING GIN (specs_json jsonb_path_ops)`).
-  - Partial index `idx_products_active` (`WHERE status = 'active'`).
-
-### `product_variants`
-- Columns: `id uuid PRIMARY KEY DEFAULT uuidv7()`, `product_id uuid FK`, `sku text UNIQUE`, `attributes_json jsonb`, `price_bdt int`, `compare_at_bdt int`, `cost_price_bdt int`, `weight_grams int`, `stock_qty int CHECK (stock_qty >= 0)`, `reserved_qty int DEFAULT 0`, `is_active bool`.
-- Lock ordering invariant: Checkout ALWAYS executes `SELECT id, stock_qty, price_bdt, cost_price_bdt FROM product_variants WHERE id = ANY($1) ORDER BY id ASC FOR UPDATE`.
-
-### `idempotency_keys` (PG19 Single-Roundtrip Atomic Pattern)
-```sql
-INSERT INTO idempotency_keys (key, response_json)
-VALUES ($1, NULL)
-ON CONFLICT (key) DO SELECT
-RETURNING key, response_json;
-```
-Eliminates extra `SELECT` roundtrips over Hyperdrive during high-concurrency Eid flash sales.
-
-### `stock_movements` (Strict Inventory Ledger)
-- Columns: `id uuid PRIMARY KEY DEFAULT uuidv7()`, `variant_id uuid FK`, `delta_qty int`, `balance_after int`, `reason enum('online_sale','pos_sale','return_restock','damage','purchase_in','manual_adjust')`, `ref_order_id uuid NULL`, `actor_user_id uuid NULL`, `note text`, `created_at timestamptz`.
-- Index: `idx_stock_movements_variant_time` (`variant_id`, `created_at DESC`).
-
-### `orders`, `incomplete_checkouts`, `return_records`, `cod_settlement_batches`
-- All PKs use **`uuidv7()`** so chronological scans (`ORDER BY id DESC`) align naturally with `created_at DESC`.
-- `orders`: tracks `order_no`, `idempotency_key UNIQUE`, `channel`, `phone_e164`, `delivery_zone`, `subtotal_bdt`, `combo_discount_bdt`, `coupon_discount_bdt`, `prepaid_discount_bdt`, `delivery_fee_bdt`, `total_bdt`, `advance_required_bdt`, `payment_method`, `risk_score`, `risk_level`, `courier_provider`, `consignment_id`.
-- `incomplete_checkouts`: debounced save on valid BD phone (`^(\+?88)?01[3-9]\d{8}$`).
-- `return_records`: mandatory `return_reason` (`wrong_number`, `customer_refused`, `size_mismatch`, `damaged`, `late_delivery`, `fake_order`) + `rto_shipping_loss_bdt`.
-- `cod_settlement_batches`: expected COD vs. courier fees vs. 1% COD charge vs. actual bank payout.
-
-## 3. Maintenance (PG19 Zero-Lock)
-- Run `REPACK (CONCURRENTLY) orders;` and `REPACK (CONCURRENTLY) stock_movements;` quarterly instead of blocking `VACUUM FULL`.
-- Export analytics snapshots with native PG19 `COPY (...) TO STDOUT (FORMAT json)`.
+## Key Indexes (20,000+ SKU Performance)
+- `products(category_id, status, created_at DESC, id DESC)` — Composite B-Tree cursor/listing index
+- `products(slug)` — Unique B-Tree lookup
+- `products USING GIN (specs_json)` — JSONB specification filtering
+- `product_variants(product_id)` & `product_variants(sku)` — Fast hydration & SKU lookup
+- `orders(phone, created_at DESC)` — Customer history & duplicate cooldown checks
+- `orders(status, created_at DESC)` — Admin queue pagination
+- `stock_movements(variant_id, created_at DESC)` — Immutable stock audit ledger
+- `domain_events_outbox(status, created_at ASC)` — Outbox polling for Meilisearch sync

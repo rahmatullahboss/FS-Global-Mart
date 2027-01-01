@@ -1,38 +1,20 @@
-# 05. Performance, Instant Search & Banglish Dictionary
+# 05 — Performance, Search & Banglish Strategy (20,000+ SKUs)
 
-## 1. Sub-100ms TTFB Strategy Across 20,000+ SKUs
-1. **Storefront Edge Caching (SWR):** Cache rendered HTML shells and `/api/v1/storefront/bootstrap` JSON at Cloudflare Edge using `Cache-Control: public, max-age=60, stale-while-revalidate=600`.
-2. **Dependency / Tag Invalidation:** Every product update emits `product.updated` on `DOMAIN_EVENTS_Q`. Consumer purges exact surrogate tags (`product:<slug>`, `cat:<slug>`, `homepage`) so updates reflect globally within seconds without full cache flushes.
-3. **Zero `OFFSET` Pagination:** SQL queries use composite keyset cursors `(created_at, id) < ($1, $2)` keeping p99 `< 6ms` even at page 500 of 20,000 SKUs.
-4. **R2 Multi-Size WebP/AVIF Pipeline:** Upload handler validates MIME/magic bytes, generates `240w`, `600w`, and `1200w` WebP variants, writes to `R2_MEDIA_PUBLIC` with immutable `max-age=31536000` headers.
-5. **Minimal Storefront JS + Script Offloading:** Astro static HTML shell + lightweight React islands only for Variant Picker, Cart Drawer, Search Modal, and 1-Page Checkout. Meta Pixel & GA4 load via Cloudflare Zaraz / Partytown while purchase events fire server-side via Meta CAPI Queue.
+## 1. Zero Payload Explosion Architecture
+- **Storefront Bootstrap (`GET /api/v1/storefront/bootstrap`):** Returns only `settings`, `heroSlides`, `categories`, `brands`, active `coupons`, and small curated slices (`featured`, `trending`, `flashSale` — capped at 12–20 products each). Never dumps the entire catalog.
+- **Server-Side Shop Listing (`ShopPage.tsx` -> `GET /api/v1/products`):** Uses debounced queries with `AbortController`, server-side pagination, and facet filters (`category`, `subcategory`, `brand`, `size`, `color`, `minPrice`, `maxPrice`, `inStock`, `availability`, `flashSale`, `freeDelivery`, `sort`).
+- **Header Instant Search (`App.tsx` -> `GET /api/v1/search`):** Debounced 220ms server-side search with `AbortController` — zero client-side array scanning.
+- **Admin Pagination:** Monolithic `/api/v1/admin/snapshot` is replaced by dedicated paginated endpoints (`/admin/overview`, `/admin/orders`, `/admin/products`, `/admin/incomplete`, `/admin/movements`).
 
-## 2. Meilisearch Index Schema (`sf_products_v1`)
-```json
-{
-  "primaryKey": "id",
-  "searchableAttributes": ["title_en", "title_bn", "banglish_tokens", "brand", "category", "sku", "tags"],
-  "filterableAttributes": ["category_slug", "brand", "price_bdt", "sizes", "colors", "in_stock", "rating_avg", "free_delivery"],
-  "sortableAttributes": ["price_bdt", "sold_count", "created_at", "rating_avg"],
-  "rankingRules": ["words", "typo", "proximity", "attribute", "sort", "exactness", "sold_count:desc"]
-}
-```
-Meilisearch runs on Singapore VPS with strict RAM cap (`MEILI_MAX_INDEXING_MEMORY=1Gb`), accessed exclusively via **Cloudflare Workers VPC HTTP Service** (`MEILI_VPC`).
+## 2. Meilisearch v1.60 Integration (`server/services/meilisearch.ts`)
+- **Searchable Attributes:** `titleEn`, `titleBn`, `brand`, `categoryName`, `banglishTokens`, `skus`.
+- **Filterable Attributes:** `categorySlug`, `subcategorySlug`, `brand`, `priceBdt`, `sizes`, `colors`, `inStock`, `availability`, `flashSale`, `freeDelivery`.
+- **Sortable Attributes:** `priceBdt`, `soldCount`, `ratingAvg`, `createdAt`.
+- **Banglish Synonym Dictionary:** Built-in bidirectional synonyms for Bangladesh retail terms (e.g., `panjabi` / `punjabi` / `পাঞ্জাবি`, `saree` / `shari` / `শাড়ি`, `khejur` / `dates` / `খেজুর`, `modhu` / `honey` / `মধু`, `juta` / `shoes` / `জুতা`, `ghori` / `watch` / `ঘড়ি`, `attar` / `ator` / `আতর`, `ghee` / `ghi` / `ঘি`).
+- **Reliable Outbox Sync:** Product/variant/stock mutations insert rows into `domain_events_outbox`; the background worker flushes changes to Meilisearch reliably. Full reindex available via `npm run search:reindex`.
+- **Graceful Fallback:** If Meilisearch is unreachable, `/api/v1/search` logs a structured alert and falls back to indexed PostgreSQL queries.
 
-## 3. Core Bangla–Banglish Synonym Dictionary (Two-Way)
-```json
-{
-  "panjabi": ["পাঞ্জাবি", "punjabi", "kurta", "কুর্তা", "eid panjabi"],
-  "ghori": ["ঘড়ি", "watch", "smartwatch", "chrono", "wristwatch"],
-  "juta": ["জুতা", "shoe", "shoes", "sneaker", "sneakers", "loafers"],
-  "bag": ["ব্যাগ", "tote", "backpack", "purse", "handbag", "wallet"],
-  "tshirt": ["টি-শার্ট", "t-shirt", "tee", "polo", "shirt"],
-  "churi": ["চুড়ি", "jewelry", "bracelet", "necklace", "earring", "গহনা"],
-  "choshma": ["চশমা", "eyewear", "sunglass", "sunglasses", "glasses"],
-  "kosmetik": ["কসমেটিক", "beauty", "skincare", "serum", "lipstick"],
-  "baccha": ["বাচ্চা", "baby", "kids", "infant", "toy"],
-  "headphone": ["হেডফোন", "earbuds", "gadget", "airpods", "গ্যাজেট"],
-  "sari": ["শাড়ি", "saree", "women wear", "three piece", "থ্রি পিস"]
-}
-```
-All synonyms are synced via `PATCH /indexes/sf_products_v1/settings/synonyms` by the catalog sync worker on deploy and whenever admins add new search aliases.
+## 3. Cloudflare Edge Caching & Media Optimization
+- **Edge Headers (`server/middleware/cache.ts`):** `Cache-Control` + `CDN-Cache-Control` (`s-maxage`, `stale-while-revalidate`) and `ETag` (`304 Not Modified`) on public read endpoints (`/storefront/bootstrap`, `/products`, `/products/:slug`, `/settings/public`, `/sitemap.xml`).
+- **Automated Cache Purge:** Admin mutations to products, categories, hero slides, or store settings invoke Cloudflare's `/zones/{zone_id}/purge_cache` API when `CF_ZONE_ID` and `CF_API_TOKEN` are configured.
+- **R2 WebP Pipeline (`server/services/media.ts`):** Uploaded images (validated via magic bytes, max 5MB) are converted via `sharp` into 3 optimized WebP sizes (`detail` 1200px, `card` 600px, `thumb` 240px) and uploaded to Cloudflare R2 with `Cache-Control: public, max-age=31536000, immutable`.

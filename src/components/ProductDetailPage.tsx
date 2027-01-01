@@ -11,6 +11,7 @@ import {
   Truck,
 } from 'lucide-react';
 import { apiHeaders } from '../lib/clientStore';
+import { applyProductJsonLd, applySeoMeta, clearProductJsonLd } from '../lib/seo';
 import {
   buildWhatsAppOrderLink,
   formatBdt,
@@ -58,6 +59,7 @@ export function ProductDetailPage({
   const [variantId, setVariantId] = useState('');
   const [qty, setQty] = useState(1);
   const [selectedComboId, setSelectedComboId] = useState<string | undefined>(undefined);
+  const [activeMediaIdx, setActiveMediaIdx] = useState(0);
   const [selectedDistrict, setSelectedDistrict] = useState(
     settings.delivery.homeDistrict || 'Dhaka'
   );
@@ -88,7 +90,16 @@ export function ProductDetailPage({
         setVariantId(json.data.variants[0]?.id ?? '');
         setQty(1);
         setSelectedComboId(undefined);
+        setActiveMediaIdx(0);
         setActiveTab('description');
+        applySeoMeta({
+          title: `${json.data.titleEn} | ${settings.store.storeName}`,
+          description: json.data.descriptionEn.slice(0, 155),
+          canonicalPath: `/product/${json.data.slug}`,
+          imageUrl: json.data.media?.[0]?.url ?? json.data.imageUrl,
+          ogType: 'product',
+        });
+        applyProductJsonLd(json.data);
       })
       .catch(() => {
         if (!cancelled) setError('Failed to load product details.');
@@ -98,8 +109,9 @@ export function ProductDetailPage({
       });
     return () => {
       cancelled = true;
+      clearProductJsonLd();
     };
-  }, [slug]);
+  }, [slug, settings.store.storeName]);
 
   if (loading) {
     return (
@@ -285,29 +297,56 @@ export function ProductDetailPage({
       <div className="grid lg:grid-cols-[440px_minmax(0,1fr)] gap-6 items-start">
         {/* Left Gallery */}
         <div className="bg-white rounded-2xl border border-[#E4EBF0] p-4 space-y-3 lg:sticky lg:top-[116px]">
-          <div className="relative aspect-square rounded-xl overflow-hidden bg-[#F3F6F8]">
-            <ProductVisual src={product.imageUrl} alt={title} preset={product.visualPreset} />
-            <button
-              type="button"
-              onClick={() => onToggleWishlist(product.id)}
-              aria-label="Toggle wishlist"
-              className="absolute top-3 right-3 w-10 h-10 rounded-full bg-white/95 shadow flex items-center justify-center hover:text-[#CF2345]"
-            >
-              <Heart className={`w-5 h-5 ${wished ? 'fill-[#CF2345] text-[#CF2345]' : 'text-[#5A6D78]'}`} />
-            </button>
-          </div>
-          <div className="grid grid-cols-4 gap-2">
-            {[0, 1, 2, 3].map((idx) => (
-              <div
-                key={idx}
-                className={`aspect-square rounded-lg overflow-hidden bg-[#F3F6F8] border ${
-                  idx === 0 ? 'border-[#06718B]' : 'border-[#E4EBF0]'
-                }`}
-              >
-                <ProductVisual src={product.imageUrl} alt={`${title} view ${idx + 1}`} preset={product.visualPreset} />
-              </div>
-            ))}
-          </div>
+          {(() => {
+            const gallery =
+              product.media && product.media.length > 0
+                ? [...product.media].sort((a, b) => a.sortOrder - b.sortOrder)
+                : product.imageUrl
+                  ? [{ id: 'primary', url: product.imageUrl, altText: title, sortOrder: 0, isPrimary: true }]
+                  : [];
+            const activeMedia = gallery[activeMediaIdx] ?? gallery[0];
+            return (
+              <>
+                <div className="relative aspect-square rounded-xl overflow-hidden bg-[#F3F6F8]">
+                  <ProductVisual
+                    src={activeMedia?.url ?? product.imageUrl}
+                    alt={activeMedia?.altText || title}
+                    preset={product.visualPreset}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => onToggleWishlist(product.id)}
+                    aria-label="Toggle wishlist"
+                    className="absolute top-3 right-3 w-10 h-10 rounded-full bg-white/95 shadow flex items-center justify-center hover:text-[#CF2345]"
+                  >
+                    <Heart className={`w-5 h-5 ${wished ? 'fill-[#CF2345] text-[#CF2345]' : 'text-[#5A6D78]'}`} />
+                  </button>
+                </div>
+                {gallery.length > 1 && (
+                  <div className="grid grid-cols-4 gap-2">
+                    {gallery.map((mediaItem, idx) => (
+                      <button
+                        key={mediaItem.id ?? idx}
+                        type="button"
+                        onClick={() => setActiveMediaIdx(idx)}
+                        className={`aspect-square rounded-lg overflow-hidden bg-[#F3F6F8] border transition ${
+                          idx === activeMediaIdx
+                            ? 'border-[#06718B] ring-2 ring-[#06718B]/20'
+                            : 'border-[#E4EBF0] hover:border-[#06718B]/60'
+                        }`}
+                      >
+                        <ProductVisual
+                          src={mediaItem.url}
+                          alt={mediaItem.altText || `${title} view ${idx + 1}`}
+                          preset={product.visualPreset}
+                        />
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </>
+            );
+          })()}
         </div>
 
         {/* Right Details & Actions */}

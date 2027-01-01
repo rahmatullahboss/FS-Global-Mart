@@ -1,54 +1,52 @@
-# 04. API Contract & OpenAPI 3.1 Specification (`/api/v1/*`)
+# 04 — API Contract (REST `/api/v1`)
 
-## 1. Universal Envelope & Headers
-Every endpoint returns a consistent JSON envelope:
-```json
-{
-  "success": true,
-  "data": { ... },
-  "meta": { "nextCursor": "eyJ...", "hasMore": true },
-  "error": null
-}
-```
-Error envelope:
-```json
-{
-  "success": false,
-  "data": null,
-  "error": { "code": "INSUFFICIENT_STOCK", "message": "Requested quantity exceeds stock", "details": { "variantId": "..." } }
-}
-```
-- **Dual Auth Transport:** Accepts both `HttpOnly; Secure; SameSite=Lax` cookies (Web) and `Authorization: Bearer <access_jwt>` (Flutter / React Native).
-- **Idempotency:** `POST /api/v1/checkout` requires `Idempotency-Key: <uuid>`. Duplicate keys within 24h replay the original response without double-charging or double-deducting stock.
-- **Health / Readiness:** `GET /api/v1/readyz` (Bearer token protected) validates Hyperdrive Postgres `SELECT 1`, Meilisearch `/health`, and R2 head ping.
+All API responses use JSON with standardized error envelopes (`{ error, code, details? }`).
 
-## 2. Storefront & Public Endpoints
-| Method | Path | Rate Limit | Notes |
+## Public Storefront & SEO Endpoints
+| Method | Endpoint | Caching | Purpose |
 | --- | --- | --- | --- |
-| `GET` | `/api/v1/storefront/bootstrap` | `RL_STANDARD` | Batched homepage payload (categories, hero, featured, combos, flash sale) for zero-hop `BACKEND_API` hydration. |
-| `GET` | `/api/v1/products` | `RL_STANDARD` | Cursor pagination (`?cursor=&limit=24&category=&sort=&minPrice=&maxPrice=&inStock=1`). Zero `OFFSET`. |
-| `GET` | `/api/v1/products/:slug` | `RL_STANDARD` | Full PDP with variants, combo tiers, size chart, zone shipping rates. |
-| `GET` | `/api/v1/search` | `RL_STANDARD` | Proxied to Meilisearch via HTTP VPC Service with Bangla–Banglish synonyms & facets. |
-| `GET` | `/api/v1/landing-pages/:slug` | `RL_STANDARD` | Live funnel page blocks + hydrated live product stock/combo tiers. |
-| `POST` | `/api/v1/checkout/incomplete` | `RL_STANDARD` | Debounced abandoned cart/lead capture once valid BD phone is supplied. |
-| `POST` | `/api/v1/checkout` | `RL_STRICT` | Atomic transaction (`SELECT FOR UPDATE` + Turnstile + risk score + partial COD rule + outbox event). |
-| `POST` | `/api/v1/payments/initiate` | `RL_STRICT` | Accepts `platform: "web" \| "mobile"` and custom deep-link `returnScheme` for mobile WebViews. |
-| `GET` | `/api/v1/orders/track` | `RL_STANDARD` | Lookup by `?orderNo=&phone=` returning status pipeline timeline & courier consignment. |
+| `GET` | `/api/v1/health` | `no-store` | Live PG probe + Meilisearch/R2/Courier readiness booleans |
+| `GET` | `/api/v1/storefront/bootstrap` | `s-maxage=60, stale-while-revalidate=300` + `ETag` | Lightweight config: `settings`, `heroSlides`, `categories`, `brands`, active `coupons`, curated slices (`featured`, `trending`, `flashSale` capped at 12–20 items). Never dumps full catalog. |
+| `GET` | `/api/v1/settings/public` | `s-maxage=120, stale-while-revalidate=600` | Public store settings (including `store.logoUrl`) |
+| `GET` | `/api/v1/products` | `s-maxage=30, stale-while-revalidate=120` | Server-side paginated catalog (`page`, `limit`, `q`, `category`, `subcategory`, `brand`, `size`, `color`, `minPrice`, `maxPrice`, `inStock`, `availability`, `flashSale`, `freeDelivery`, `sort`) with facet counts |
+| `GET` | `/api/v1/products/:slug` | `s-maxage=60, stale-while-revalidate=300` | Single product detail with `media[]`, `variants[]`, `comboTiers[]`, `reviews[]` |
+| `GET` | `/api/v1/search` | `s-maxage=20, stale-while-revalidate=60` | Instant Banglish-aware search (Meilisearch v1.60 with indexed PG fallback) |
+| `GET` | `/sitemap.xml` & `/robots.txt` | `s-maxage=300` | Dynamic XML sitemap & robots policy |
 
-## 3. Auth & Mobile Parity
-- `POST /api/v1/auth/otp/request` (`RL_STRICT`) — sends 6-digit SMS OTP via pluggable BD gateway.
-- `POST /api/v1/auth/otp/verify` (`RL_STRICT`) — issues 15m Access JWT + rotating 30d hashed Refresh Token.
-- `POST /api/v1/auth/refresh` — rotates refresh token with reuse-detection revocation.
-- `POST /api/v1/devices/fcm` — registers Firebase Cloud Messaging token for order updates & flash alerts.
+## Checkout, Tracking & Customer Endpoints
+| Method | Endpoint | Auth / Guard | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/orders` | Rate limit + honeypot + Turnstile | Atomic transactional checkout (`ORDER BY id ASC FOR UPDATE`), variant qty aggregation, DB `idempotency_keys`, 3-min duplicate phone+cart cooldown |
+| `GET` | `/api/v1/orders/track?orderNo=&phone=` | Rate limit | Requires BOTH `orderNo` and normalized `phone` (400 if either missing); returns masked tracking view |
+| `POST` | `/api/v1/incomplete-checkouts` | Rate limit | Debounced lead capture from Checkout & Landing Funnel |
+| `POST` | `/api/v1/coupons/validate` | Public | Validates active DB coupon against subtotal |
+| `POST` | `/api/v1/support-tickets` / `/api/v1/contact` | Rate limit + honeypot | Creates support ticket or contact inquiry |
+| `POST` | `/api/v1/account/register` / `login` / `logout` | Customer Cookie/Bearer | SHA-256 hashed session auth |
+| `GET` | `/api/v1/account/me` & `/orders` & `/addresses` | Customer Session | Customer profile, order history, saved addresses |
 
-## 4. Admin, F-Commerce & Webhooks
-- `GET /api/v1/admin/overview` — Net Profit, Gross Revenue, COGS, Courier Fees, RTO Leakage by reason.
-- `GET /api/v1/admin/orders` — Filterable order queue with inline Risk Score & call counts.
-- `POST /api/v1/admin/orders/:id/status` — Status pipeline transition + optional return reason tagging.
-- `POST /api/v1/admin/orders/:id/call-logs` — Record call attempt outcome & internal staff note.
-- `POST /api/v1/admin/orders/dispatch` — Single or bulk dispatch to Steadfast, Pathao, or RedX.
-- `GET /api/v1/admin/incomplete` / `POST /api/v1/admin/incomplete/:id/convert` — Abandoned checkout recovery.
-- `POST /api/v1/admin/pos/orders` — F-Commerce manual order creation sharing exact atomic stock lock.
-- `POST /api/v1/admin/inventory/adjust` — Adjust stock with mandatory `stock_movements` audit entry.
-- `POST /api/v1/webhooks/couriers/:provider` — HMAC/token signature verified courier status sync.
-- `POST /api/v1/webhooks/payments/:provider` — Server-to-server payment IPN verification (SSLCommerz/bKash/Nagad).
+## Courier Webhooks
+| Method | Endpoint | Auth / Verification | Behavior |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/webhooks/courier/steadfast` | `Authorization: Bearer <STEADFAST_WEBHOOK_TOKEN>` | Idempotent status update, auto-restock on `returned`, responds HTTP 200 `{ status: "success", message: "Webhook received successfully." }` |
+| `POST` | `/api/v1/webhooks/courier/pathao` | `X-Pathao-Signature` matching `PATHAO_WEBHOOK_SECRET` | Returns HTTP `202` + `X-Pathao-Merchant-Webhook-Integration-Secret` on `webhook_integration`; HTTP `200` + idempotent order update & auto-restock on `Return` events |
+
+## Admin Endpoints (`/api/v1/admin/*`)
+Protected by SHA-256 hashed `HttpOnly`/`Secure`/`SameSite=Lax` cookie (`fsg_admin_session`) or Bearer token + RBAC (`owner`, `manager`, `staff`).
+- **Auth:** `POST /admin/auth/setup` (strictly gated by `X-Admin-Setup-Token` matching `ADMIN_SETUP_TOKEN` + rate limit), `POST /admin/auth/login`, `POST /admin/auth/logout`, `GET /admin/auth/me`.
+- **Paginated Views (replaces legacy `/admin/snapshot`):**
+  - `GET /admin/overview`
+  - `GET /admin/orders?page=&limit=&status=&q=&courier=&risk=`
+  - `GET /admin/products?page=&limit=&q=&category=&lowStock=`
+  - `GET /admin/incomplete?page=&limit=&status=`
+  - `GET /admin/movements?page=&limit=&variantId=`
+  - `GET /admin/tickets`, `GET /admin/inquiries`, `GET /admin/blocklist`, `GET /admin/settlements`
+- **Catalog, Media & Operations CRUD:**
+  - `POST /admin/media/upload` — Multipart upload (max 5MB, magic-byte check, Sharp WebP detail/card/thumb -> Cloudflare R2)
+  - `POST/PATCH/DELETE /admin/products`, `/admin/products/:id/variants`, `/admin/products/:id/media`
+  - `POST/PATCH/DELETE /admin/categories`, `/admin/subcategories`, `/admin/brands`, `/admin/hero-slides`, `/admin/coupons`
+  - `POST/DELETE /admin/blocklist`
+  - `PATCH /admin/orders/:id/status` (idempotent auto-restock on `cancelled`/`returned`), `POST /admin/orders/:id/call-logs`
+  - `POST /admin/orders/dispatch` (live Steadfast/Pathao/RedX API booking or `own_rider`), `POST /admin/courier/quote` (live Pathao price-plan)
+  - `POST /admin/pos/orders` (multi-item walk-in POS with atomic inventory deduction)
+  - `POST /admin/settlements`, `PATCH /admin/settings` (triggers Cloudflare cache purge)
+- **Protected Docs:** `GET /api/v1/docs` and `GET /api/v1/docs/content?path=...` require admin auth and strictly exclude `infra/` paths.

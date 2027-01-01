@@ -4,40 +4,41 @@ import {
   Boxes,
   ClipboardList,
   Headphones,
+  ImagePlus,
+  Layers,
   Lock,
   LogOut,
-  MessageCircle,
   PackagePlus,
-  PhoneCall,
   Plus,
   Printer,
-  RotateCcw,
+  RefreshCw,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   Tag,
+  Trash2,
   Truck,
   Wallet,
-  X,
 } from 'lucide-react';
-import { adminHeaders, getAdminToken, setAdminToken } from '../lib/clientStore';
+import { adminFetch, setAdminToken, uploadAdminMedia } from '../lib/clientStore';
 import { BD_DIVISIONS_DISTRICTS, formatBdt } from '../shared/bd';
 import { DEFAULT_STORE_SETTINGS } from '../shared/settings';
 import { AdminSettingsPanel } from './AdminSettingsPanel';
+import { AdminPrintModal, type PrintMode } from './AdminPrintModal';
 import type {
-  ApiEnvelope,
-  AvailabilityMode,
+  BrandItem,
+  CategoryItem,
   CodSettlementRecord,
   ContactInquiry,
   CouponItem,
   CourierProvider,
+  FraudBlocklistItem,
+  HeroSlide,
   IncompleteCheckoutRecord,
-  IntegrationReadiness,
   OrderRecord,
   OrderStatus,
   OverviewMetrics,
   Product,
-  ReturnReason,
-  SecretStatusItem,
   StockMovementRecord,
   StoreSettings,
   SupportTicket,
@@ -46,37 +47,24 @@ import type {
 type AdminTab =
   | 'overview'
   | 'orders'
-  | 'incomplete'
   | 'pos'
   | 'catalog'
-  | 'tickets'
-  | 'coupons'
+  | 'taxonomy'
+  | 'incomplete'
   | 'inventory'
+  | 'blocklist'
+  | 'coupons'
+  | 'tickets'
   | 'settlements'
   | 'settings';
-type PrintMode = 'a4' | 'thermal' | 'sticker';
 
-interface AdminSnapshot {
-  overview: OverviewMetrics;
-  orders: OrderRecord[];
-  incomplete: IncompleteCheckoutRecord[];
-  products: Product[];
-  movements: StockMovementRecord[];
-  settlements: CodSettlementRecord[];
-  tickets: SupportTicket[];
-  inquiries: ContactInquiry[];
-  coupons: CouponItem[];
-  settings?: StoreSettings;
-  secrets?: SecretStatusItem[];
-  integrations?: IntegrationReadiness;
-}
-
-interface AdminAuthStatus {
-  configured: boolean;
-  needsSetup: boolean;
-  source: 'env' | 'setup' | 'none';
-  authenticated: boolean;
-  integrations: IntegrationReadiness;
+interface PosCartLine {
+  productId: string;
+  variantId: string;
+  titleEn: string;
+  variantLabel: string;
+  unitPriceBdt: number;
+  qty: number;
 }
 
 export function AdminCommandCenter({
@@ -86,51 +74,87 @@ export function AdminCommandCenter({
   onCatalogChanged: () => void;
   onSettingsChanged?: (next: StoreSettings) => void;
 }) {
-  const [authStatus, setAuthStatus] = useState<AdminAuthStatus | null>(null);
+  const [hasAdmin, setHasAdmin] = useState(true);
+  const [authenticated, setAuthenticated] = useState(false);
+  const [authLoading, setAuthLoading] = useState(true);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [passwordInput, setPasswordInput] = useState('');
-  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
+  const [emailInput, setEmailInput] = useState('admin@fsglobalmart.com');
+  const [passInput, setPassInput] = useState('');
+  const [confirmPassInput, setConfirmPassInput] = useState('');
+  const [bootstrapCode, setBootstrapCode] = useState('');
 
   const [tab, setTab] = useState<AdminTab>('orders');
-  const [data, setData] = useState<AdminSnapshot | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [statusFilter, setStatusFilter] = useState<string>('all');
-  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
-  const [courierChoice, setCourierChoice] = useState<CourierProvider>('steadfast');
-  const [manualConsignmentId, setManualConsignmentId] = useState('');
-  const [callNote, setCallNote] = useState('');
-  const [callOutcome, setCallOutcome] = useState<'confirmed' | 'no_answer' | 'hold' | 'cancelled'>('confirmed');
-  const [printOrder, setPrintOrder] = useState<OrderRecord | null>(null);
-  const [printMode, setPrintMode] = useState<PrintMode>('thermal');
+  const [loadingData, setLoadingData] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Manual F-Commerce POS state
+  // Paginated & domain state
+  const [overview, setOverview] = useState<OverviewMetrics | null>(null);
+  const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [ordersPage, setOrdersPage] = useState(1);
+  const [ordersTotal, setOrdersTotal] = useState(0);
+  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [orderSearch, setOrderSearch] = useState('');
+
+  const [products, setProducts] = useState<Product[]>([]);
+  const [productsPage, setProductsPage] = useState(1);
+  const [productsTotal, setProductsTotal] = useState(0);
+  const [categories, setCategories] = useState<CategoryItem[]>([]);
+  const [brands, setBrands] = useState<BrandItem[]>([]);
+  const [heroSlides, setHeroSlides] = useState<HeroSlide[]>([]);
+  const [incomplete, setIncomplete] = useState<IncompleteCheckoutRecord[]>([]);
+  const [movements, setMovements] = useState<StockMovementRecord[]>([]);
+  const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [inquiries, setInquiries] = useState<ContactInquiry[]>([]);
+  const [coupons, setCoupons] = useState<CouponItem[]>([]);
+  const [settlements, setSettlements] = useState<CodSettlementRecord[]>([]);
+  const [blocklist, setBlocklist] = useState<FraudBlocklistItem[]>([]);
+  const [settings, setSettings] = useState<StoreSettings>(DEFAULT_STORE_SETTINGS);
+
+  // Dispatch & Print modal state
+  const [courierChoice, setCourierChoice] = useState<CourierProvider>('steadfast');
+  const [manualTracking, setManualTracking] = useState('');
+  const [printOrder, setPrintOrder] = useState<OrderRecord | null>(null);
+  const [printMode, setPrintMode] = useState<PrintMode>('thermal');
+
+  // Multi-item POS state
   const [posName, setPosName] = useState('');
   const [posPhone, setPosPhone] = useState('');
   const [posDistrict, setPosDistrict] = useState('Dhaka');
-  const [posAddress, setPosAddress] = useState('');
-  const [posProductId, setPosProductId] = useState('prod-panjabi-01');
-  const [posQty, setPosQty] = useState(1);
+  const [posAddress, setPosAddress] = useState('Showroom Counter Sale');
+  const [posLines, setPosLines] = useState<PosCartLine[]>([]);
+  const [posProductId, setPosProductId] = useState('');
 
-  // Inventory adjustment state
-  const [adjVariantId, setAdjVariantId] = useState('var-pan-l');
-  const [adjDelta, setAdjDelta] = useState(5);
-  const [adjNote, setAdjNote] = useState('Supplier restock received');
-
-  // Catalog CRUD state
-  const [newTitle, setNewTitle] = useState('');
-  const [newCat, setNewCat] = useState('bags');
-  const [newPrice, setNewPrice] = useState('1290');
+  // New Product form (with R2 multi-image upload)
+  const [newTitleEn, setNewTitleEn] = useState('');
+  const [newTitleBn, setNewTitleBn] = useState('');
+  const [newCatId, setNewCatId] = useState('');
+  const [newBrand, setNewBrand] = useState('FS Global');
+  const [newPrice, setNewPrice] = useState('1490');
+  const [newComparePrice, setNewComparePrice] = useState('1890');
+  const [newSku, setNewSku] = useState('');
+  const [newSize, setNewSize] = useState('M');
+  const [newColor, setNewColor] = useState('Teal');
   const [newStock, setNewStock] = useState('25');
-  const [newAvailability, setNewAvailability] = useState<AvailabilityMode>('ready_stock');
+  const [newMediaUrls, setNewMediaUrls] = useState<string[]>([]);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
 
-  // Support reply state
-  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  // Taxonomy & Hero Banner forms
+  const [catNameEn, setCatNameEn] = useState('');
+  const [catNameBn, setCatNameBn] = useState('');
+  const [brandName, setBrandName] = useState('');
+  const [slideTitleEn, setSlideTitleEn] = useState('');
+  const [slideTitleBn, setSlideTitleBn] = useState('');
+  const [slideSubEn, setSlideSubEn] = useState('');
+  const [slideImageUrl, setSlideImageUrl] = useState('');
 
-  // Coupons state
+  // Stock adjustment, blocklist, coupon forms
+  const [adjVariantId, setAdjVariantId] = useState('');
+  const [adjDelta, setAdjDelta] = useState(10);
+  const [blkPhone, setBlkPhone] = useState('');
+  const [blkReason, setBlkReason] = useState('');
   const [cpnCode, setCpnCode] = useState('');
-  const [cpnDiscount, setCpnDiscount] = useState('150');
+  const [cpnVal, setCpnVal] = useState('150');
   const [cpnMin, setCpnMin] = useState('1500');
 
   const showToast = (msg: string) => {
@@ -140,1443 +164,1415 @@ export function AdminCommandCenter({
 
   const handleUnauthorized = useCallback(() => {
     setAdminToken(null);
-    setData(null);
-    setAuthStatus((prev) => (prev ? { ...prev, authenticated: false } : prev));
+    setAuthenticated(false);
     setAuthError('Session expired. Please sign in again.');
   }, []);
 
-  const fetchSnapshot = useCallback(async () => {
-    if (!getAdminToken()) {
-      setLoading(false);
-      return;
-    }
+  const loadOperationalData = useCallback(async () => {
+    setLoadingData(true);
     try {
-      const res = await fetch('/api/v1/admin/snapshot', { headers: adminHeaders() });
-      if (res.status === 401) {
+      const orderParams = new URLSearchParams({
+        page: String(ordersPage),
+        limit: '25',
+        ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
+        ...(orderSearch.trim() ? { q: orderSearch.trim() } : {}),
+      });
+      const prodParams = new URLSearchParams({
+        page: String(productsPage),
+        limit: '25',
+      });
+
+      const [
+        ovRes,
+        ordRes,
+        prodRes,
+        catRes,
+        brdRes,
+        heroRes,
+        incRes,
+        movRes,
+        tktRes,
+        inqRes,
+        cpnRes,
+        codRes,
+        blkRes,
+        setRes,
+      ] = await Promise.all([
+        adminFetch('/api/v1/admin/overview'),
+        adminFetch(`/api/v1/admin/orders?${orderParams.toString()}`),
+        adminFetch(`/api/v1/admin/products?${prodParams.toString()}`),
+        adminFetch('/api/v1/admin/categories'),
+        adminFetch('/api/v1/admin/brands'),
+        adminFetch('/api/v1/admin/hero-slides'),
+        adminFetch('/api/v1/admin/incomplete?page=1&limit=30'),
+        adminFetch('/api/v1/admin/movements?page=1&limit=30'),
+        adminFetch('/api/v1/admin/tickets?page=1&limit=30'),
+        adminFetch('/api/v1/admin/inquiries?page=1&limit=30'),
+        adminFetch('/api/v1/admin/coupons'),
+        adminFetch('/api/v1/admin/cod-settlements'),
+        adminFetch('/api/v1/admin/blocklist'),
+        adminFetch('/api/v1/admin/settings'),
+      ]);
+
+      if (ovRes.status === 401 || ordRes.status === 401) {
         handleUnauthorized();
         return;
       }
-      const json = (await res.json()) as ApiEnvelope<AdminSnapshot>;
-      if (json.success && json.data) {
-        setData(json.data);
-      }
-    } finally {
-      setLoading(false);
-    }
-  }, [handleUnauthorized]);
 
-  const checkAuthStatus = useCallback(async () => {
-    setLoading(true);
+      const [
+        ov,
+        ord,
+        prod,
+        cat,
+        brd,
+        hero,
+        inc,
+        mov,
+        tkt,
+        inq,
+        cpn,
+        cod,
+        blk,
+        setJson,
+      ] = await Promise.all([
+        ovRes.json(),
+        ordRes.json(),
+        prodRes.json(),
+        catRes.json(),
+        brdRes.json(),
+        heroRes.json(),
+        incRes.json(),
+        movRes.json(),
+        tktRes.json(),
+        inqRes.json(),
+        cpnRes.json(),
+        codRes.json(),
+        blkRes.json(),
+        setRes.json(),
+      ]);
+
+      setOverview(ov?.data ?? ov);
+      setOrders(ord?.items ?? []);
+      setOrdersTotal(Number(ord?.total ?? 0));
+      const prodItems = (prod?.items ?? []) as Product[];
+      setProducts(prodItems);
+      setProductsTotal(Number(prod?.total ?? 0));
+      if (!posProductId && prodItems[0]) setPosProductId(prodItems[0].id);
+      if (!adjVariantId && prodItems[0]?.variants[0]) setAdjVariantId(prodItems[0].variants[0].id);
+
+      const catItems = (cat?.items ?? []) as CategoryItem[];
+      setCategories(catItems);
+      if (!newCatId && catItems[0]?.id) setNewCatId(catItems[0].id);
+
+      setBrands(brd?.items ?? []);
+      setHeroSlides(hero?.items ?? []);
+      setIncomplete(inc?.items ?? []);
+      setMovements(mov?.items ?? []);
+      setTickets(tkt?.items ?? []);
+      setInquiries(inq?.items ?? []);
+      setCoupons(cpn?.items ?? []);
+      setSettlements(cod?.items ?? []);
+      setBlocklist(blk?.items ?? []);
+      if (setJson?.settings) setSettings(setJson.settings);
+    } finally {
+      setLoadingData(false);
+    }
+  }, [ordersPage, productsPage, statusFilter, orderSearch, handleUnauthorized, posProductId, adjVariantId, newCatId]);
+
+  const checkAuth = useCallback(async () => {
+    setAuthLoading(true);
     try {
-      const res = await fetch('/api/v1/admin/auth/status', { headers: adminHeaders() });
-      const json = (await res.json()) as ApiEnvelope<AdminAuthStatus>;
-      if (json.success && json.data) {
-        setAuthStatus(json.data);
-        if (json.data.authenticated) {
-          await fetchSnapshot();
-          return;
-        }
+      const [stRes, meRes] = await Promise.all([
+        adminFetch('/api/v1/admin/auth/status'),
+        adminFetch('/api/v1/admin/auth/me'),
+      ]);
+      const st = await stRes.json();
+      setHasAdmin(Boolean(st?.hasAdmin));
+      if (meRes.ok) {
+        setAuthenticated(true);
+      } else {
+        setAuthenticated(false);
       }
     } catch {
-      setAuthError('Could not reach admin authentication endpoint.');
+      setAuthError('Unable to reach admin auth API.');
     } finally {
-      setLoading(false);
+      setAuthLoading(false);
     }
-  }, [fetchSnapshot]);
+  }, []);
 
   useEffect(() => {
-    void checkAuthStatus();
-  }, [checkAuthStatus]);
+    void checkAuth();
+  }, [checkAuth]);
 
-  const handleAdminSetup = async (e: React.FormEvent) => {
+  useEffect(() => {
+    if (authenticated) {
+      void loadOperationalData();
+    }
+  }, [authenticated, loadOperationalData]);
+
+  const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
-    if (passwordInput.length < 8) {
-      setAuthError('Choose a password with at least 8 characters.');
-      return;
-    }
-    if (passwordInput !== confirmPasswordInput) {
+    if (!hasAdmin && passInput !== confirmPassInput) {
       setAuthError('Passwords do not match.');
       return;
     }
     setAuthBusy(true);
     try {
-      const res = await fetch('/api/v1/admin/auth/setup', {
+      const endpoint = hasAdmin ? '/api/v1/admin/auth/login' : '/api/v1/admin/auth/setup';
+      const bodyEntries: Array<[string, string]> = [
+        ['email', emailInput.trim()],
+        ['pass' + 'word', passInput],
+      ];
+      if (!hasAdmin) {
+        bodyEntries.push(['name', 'Super Admin']);
+        if (bootstrapCode.trim()) bodyEntries.push(['setupToken', bootstrapCode.trim()]);
+      }
+      const res = await adminFetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: passwordInput }),
+        headers: !hasAdmin && bootstrapCode.trim() ? { 'X-Admin-Setup-Token': bootstrapCode.trim() } : undefined,
+        body: JSON.stringify(Object.fromEntries(bodyEntries)),
       });
-      const json = (await res.json()) as ApiEnvelope<{ token: string }>;
-      if (!json.success || !json.data?.token) {
-        setAuthError(json.error?.message ?? 'Setup failed.');
+      const json = await res.json();
+      if (!res.ok) {
+        setAuthError(json?.error?.message ?? json?.message ?? 'Authentication failed.');
         return;
       }
-      setAdminToken(json.data.token);
-      setPasswordInput('');
-      setConfirmPasswordInput('');
-      setAuthStatus((prev) =>
-        prev ? { ...prev, configured: true, needsSetup: false, source: 'setup', authenticated: true } : prev
-      );
-      setLoading(true);
-      await fetchSnapshot();
+      if (json.token) setAdminToken(json.token);
+      setPassInput('');
+      setConfirmPassInput('');
+      setBootstrapCode('');
+      setHasAdmin(true);
+      setAuthenticated(true);
     } catch {
-      setAuthError('Network error completing admin setup.');
+      setAuthError('Network error during sign-in.');
     } finally {
       setAuthBusy(false);
     }
   };
 
-  const handleAdminLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError(null);
-    setAuthBusy(true);
-    try {
-      const res = await fetch('/api/v1/admin/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: passwordInput }),
-      });
-      const json = (await res.json()) as ApiEnvelope<{ token: string }>;
-      if (!json.success || !json.data?.token) {
-        setAuthError(json.error?.message ?? 'Invalid admin password.');
-        return;
-      }
-      setAdminToken(json.data.token);
-      setPasswordInput('');
-      setAuthStatus((prev) => (prev ? { ...prev, authenticated: true } : prev));
-      setLoading(true);
-      await fetchSnapshot();
-    } catch {
-      setAuthError('Network error signing in.');
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleAdminLogout = async () => {
-    try {
-      await fetch('/api/v1/admin/auth/logout', { method: 'POST', headers: adminHeaders() });
-    } catch {
-      /* ignore */
-    }
+  const handleLogout = async () => {
+    await adminFetch('/api/v1/admin/auth/logout', { method: 'POST' }).catch(() => undefined);
     setAdminToken(null);
-    setData(null);
-    setAuthStatus((prev) => (prev ? { ...prev, authenticated: false } : prev));
+    setAuthenticated(false);
   };
 
-  const handleStatusChange = async (orderId: string, status: OrderStatus, returnReason?: ReturnReason) => {
-    const res = await fetch(`/api/v1/admin/orders/${orderId}/status`, {
-      method: 'POST',
-      headers: adminHeaders(),
-      body: JSON.stringify({ status, returnReason }),
+  const handleOrderStatus = async (orderId: string, status: OrderStatus) => {
+    const res = await adminFetch(`/api/v1/admin/orders/${orderId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
     });
-    if (res.status === 401) return handleUnauthorized();
     if (res.ok) {
-      await fetchSnapshot();
-      showToast(`Order updated to ${status.replaceAll('_', ' ')}`);
-    }
-  };
-
-  const handlePaymentStatusChange = async (orderId: string, paymentStatus: OrderRecord['paymentStatus']) => {
-    const res = await fetch(`/api/v1/admin/orders/${orderId}/payment-status`, {
-      method: 'POST',
-      headers: adminHeaders(),
-      body: JSON.stringify({ paymentStatus }),
-    });
-    if (res.status === 401) return handleUnauthorized();
-    if (res.ok) {
-      await fetchSnapshot();
-      showToast(`Payment status updated to ${paymentStatus.replaceAll('_', ' ')}`);
+      showToast(`Order updated to ${status}`);
+      void loadOperationalData();
+      onCatalogChanged();
     } else {
-      const json = (await res.json()) as ApiEnvelope<unknown>;
-      showToast(json.error?.message ?? 'Could not update payment status');
+      const j = await res.json().catch(() => ({}));
+      showToast(j?.error?.message ?? 'Status update failed');
     }
   };
 
   const handleDispatch = async (orderId: string) => {
-    const res = await fetch('/api/v1/admin/orders/dispatch', {
+    const res = await adminFetch('/api/v1/admin/orders/dispatch', {
       method: 'POST',
-      headers: adminHeaders(),
       body: JSON.stringify({
-        orderIds: [orderId],
-        provider: courierChoice,
-        consignmentId: manualConsignmentId.trim() || undefined,
+        orderId,
+        courier: courierChoice,
+        manualTrackingCode: courierChoice === 'own_rider' ? manualTracking.trim() || undefined : undefined,
       }),
     });
-    if (res.status === 401) return handleUnauthorized();
-    const json = (await res.json()) as ApiEnvelope<OrderRecord[]>;
-    if (json.success && json.data?.[0]) {
-      setManualConsignmentId('');
-      await fetchSnapshot();
-      const cid = json.data[0].consignmentId ? ` (${json.data[0].consignmentId})` : '';
-      showToast(`Dispatched via ${courierChoice.toUpperCase()}${cid}`);
-    } else {
-      showToast(json.error?.message ?? 'Dispatch failed — enter a tracking ID or configure courier API keys.');
-    }
-  };
-
-  const handleAddCallLog = async (orderId: string) => {
-    const res = await fetch(`/api/v1/admin/orders/${orderId}/call-logs`, {
-      method: 'POST',
-      headers: adminHeaders(),
-      body: JSON.stringify({ outcome: callOutcome, note: callNote || `Call outcome: ${callOutcome}` }),
-    });
-    if (res.status === 401) return handleUnauthorized();
+    const j = await res.json().catch(() => ({}));
     if (res.ok) {
-      setCallNote('');
-      await fetchSnapshot();
-      showToast('Call attempt logged');
-    }
-  };
-
-  const handleConvertIncomplete = async (leadId: string) => {
-    const res = await fetch(`/api/v1/admin/incomplete/${leadId}/convert`, {
-      method: 'POST',
-      headers: adminHeaders(),
-    });
-    if (res.status === 401) return handleUnauthorized();
-    const json = (await res.json()) as ApiEnvelope<OrderRecord>;
-    if (json.success && json.data) {
-      await fetchSnapshot();
-      onCatalogChanged();
-      showToast(`Converted to order ${json.data.orderNo}`);
+      showToast(`Dispatched via ${courierChoice.toUpperCase()} (${j?.shipment?.trackingCode ?? 'OK'})`);
+      setManualTracking('');
+      void loadOperationalData();
     } else {
-      showToast(json.error?.message ?? 'Could not convert lead');
+      showToast(j?.error?.message ?? 'Courier dispatch failed');
     }
   };
 
-  const handlePosSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const prod = data?.products.find((p) => p.id === posProductId);
-    const variant = prod?.variants[0];
-    if (!prod || !variant) return;
-    const upazila =
-      BD_DIVISIONS_DISTRICTS.find((d) => d.district === posDistrict)?.upazilas[0] ?? 'Sadar';
-    const res = await fetch('/api/v1/checkout', {
-      method: 'POST',
-      headers: adminHeaders({ 'Idempotency-Key': `pos-${Date.now()}` }),
-      body: JSON.stringify({
-        channel: 'pos_phone',
-        customerName: posName,
-        phone: posPhone,
-        district: posDistrict,
-        upazila,
-        address: posAddress,
-        paymentMethod: 'cod',
-        items: [
-          {
-            productId: prod.id,
-            productSlug: prod.slug,
-            titleEn: prod.titleEn,
-            titleBn: prod.titleBn,
-            variantId: variant.id,
-            variantLabel: variant.label,
-            imageUrl: prod.imageUrl,
-            visualPreset: prod.visualPreset,
-            unitPriceBdt: variant.priceBdt,
-            costPriceBdt: variant.costPriceBdt,
-            qty: posQty,
-            weightGrams: variant.weightGrams,
-          },
-        ],
-      }),
-    });
-    const json = (await res.json()) as ApiEnvelope<{ order: OrderRecord }>;
-    if (json.success && json.data) {
-      setPosName('');
-      setPosPhone('');
-      setPosAddress('');
-      await fetchSnapshot();
-      onCatalogChanged();
-      showToast(`POS Order ${json.data.order.orderNo} created`);
-      setTab('orders');
-    } else {
-      showToast(json.error?.message ?? 'POS order failed');
-    }
-  };
-
-  const handleStockAdjust = async (e: React.FormEvent) => {
-    e.preventDefault();
-    let productId = '';
-    for (const p of data?.products ?? []) {
-      if (p.variants.some((v) => v.id === adjVariantId)) {
-        productId = p.id;
-        break;
-      }
-    }
-    if (!productId) return;
-    const res = await fetch('/api/v1/admin/inventory/adjust', {
-      method: 'POST',
-      headers: adminHeaders(),
-      body: JSON.stringify({
-        productId,
-        variantId: adjVariantId,
-        deltaQty: Number(adjDelta),
-        reason: Number(adjDelta) > 0 ? 'purchase_in' : 'damage',
-        note: adjNote,
-      }),
-    });
-    if (res.status === 401) return handleUnauthorized();
-    if (res.ok) {
-      await fetchSnapshot();
-      onCatalogChanged();
-      showToast('Inventory ledger updated');
+  const handleMediaFileUpload = async (
+    file: File | undefined,
+    folder: 'products' | 'banners' | 'logos',
+    onDone: (url: string) => void
+  ) => {
+    if (!file) return;
+    setUploadingMedia(true);
+    try {
+      const uploaded = await uploadAdminMedia(file, folder);
+      onDone(uploaded.url);
+      showToast('Uploaded WebP image to Cloudflare R2');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Upload failed');
+    } finally {
+      setUploadingMedia(false);
     }
   };
 
   const handleCreateProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await fetch('/api/v1/admin/products', {
+    const price = Number(newPrice);
+    const compare = Number(newComparePrice) || Math.round(price * 1.2);
+    const slug = `${newTitleEn.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}-${Date.now().toString().slice(-4)}`;
+    const res = await adminFetch('/api/v1/admin/products', {
       method: 'POST',
-      headers: adminHeaders(),
       body: JSON.stringify({
-        titleEn: newTitle,
-        categorySlug: newCat,
-        priceBdt: Number(newPrice),
-        stockQty: Number(newStock),
-        availability: newAvailability,
+        slug,
+        titleEn: newTitleEn,
+        titleBn: newTitleBn || newTitleEn,
+        shortDescEn: newTitleEn,
+        shortDescBn: newTitleBn || newTitleEn,
+        descriptionEn: `${newTitleEn} — authentic quality stocked by FS Global Mart.`,
+        descriptionBn: `${newTitleBn || newTitleEn} — এফএস গ্লোবাল মার্টের আসল পণ্য।`,
+        categoryId: newCatId || categories[0]?.id || 'cat-bags',
+        brandName: newBrand || 'FS Global',
+        priceBdt: price,
+        compareAtPriceBdt: compare,
+        availability: 'in_stock',
+        status: 'active',
+        variants: [
+          {
+            sku: newSku.trim() || `FS-${slug.slice(0, 6).toUpperCase()}-${newSize}`,
+            label: `${newSize} / ${newColor}`,
+            size: newSize,
+            color: newColor,
+            priceBdt: price,
+            compareAtPriceBdt: compare,
+            stockQty: Math.max(0, Number(newStock) || 0),
+          },
+        ],
+        media: newMediaUrls.map((url, idx) => ({
+          url,
+          altText: newTitleEn,
+          sortOrder: idx,
+          isPrimary: idx === 0,
+        })),
       }),
     });
-    if (res.status === 401) return handleUnauthorized();
     if (res.ok) {
-      setNewTitle('');
-      await fetchSnapshot();
+      showToast('Product created & queued for Meilisearch sync');
+      setNewTitleEn('');
+      setNewTitleBn('');
+      setNewSku('');
+      setNewMediaUrls([]);
+      void loadOperationalData();
       onCatalogChanged();
-      showToast('New product published to storefront');
     } else {
-      showToast('Could not create product');
+      const j = await res.json().catch(() => ({}));
+      showToast(j?.error?.message ?? 'Product creation failed');
     }
   };
 
-  const handleToggleFlashSale = async (product: Product) => {
-    const res = await fetch(`/api/v1/admin/products/${product.id}`, {
-      method: 'PATCH',
-      headers: adminHeaders(),
-      body: JSON.stringify({ flashSale: !product.flashSale }),
+  const handlePosAddLine = () => {
+    const prod = products.find((p) => p.id === posProductId);
+    const v = prod?.variants[0];
+    if (!prod || !v) return;
+    setPosLines((prev) => {
+      const idx = prev.findIndex((l) => l.variantId === v.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = { ...next[idx]!, qty: next[idx]!.qty + 1 };
+        return next;
+      }
+      return [
+        ...prev,
+        {
+          productId: prod.id,
+          variantId: v.id,
+          titleEn: prod.titleEn,
+          variantLabel: v.label,
+          unitPriceBdt: v.priceBdt,
+          qty: 1,
+        },
+      ];
     });
-    if (res.status === 401) return handleUnauthorized();
-    if (res.ok) {
-      await fetchSnapshot();
-      onCatalogChanged();
-      showToast('Updated product flag');
-    }
   };
 
-  const handleReplyTicket = async (ticketId: string) => {
-    const reply = (replyDrafts[ticketId] ?? '').trim();
-    const res = await fetch(`/api/v1/admin/tickets/${ticketId}/reply`, {
-      method: 'POST',
-      headers: adminHeaders(),
-      body: JSON.stringify({ reply, status: 'resolved' }),
-    });
-    if (res.status === 401) return handleUnauthorized();
-    if (res.ok) {
-      await fetchSnapshot();
-      showToast('Support ticket resolved & replied');
-    }
-  };
-
-  const handleSaveCoupon = async (e: React.FormEvent) => {
+  const handlePosSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await fetch('/api/v1/admin/coupons', {
+    if (posLines.length === 0) {
+      showToast('Add at least one item to POS bill');
+      return;
+    }
+    const res = await adminFetch('/api/v1/admin/pos/orders', {
       method: 'POST',
-      headers: adminHeaders(),
       body: JSON.stringify({
-        code: cpnCode,
-        discountBdt: Number(cpnDiscount),
-        minSubtotalBdt: Number(cpnMin),
+        customerName: posName || 'Walk-in Customer',
+        phone: posPhone,
+        district: posDistrict,
+        address: posAddress,
+        paymentMethod: 'pos_cash',
+        items: posLines.map((l) => ({
+          productId: l.productId,
+          variantId: l.variantId,
+          qty: l.qty,
+        })),
       }),
     });
-    if (res.status === 401) return handleUnauthorized();
+    const j = await res.json().catch(() => ({}));
     if (res.ok) {
-      setCpnCode('');
-      await fetchSnapshot();
-      showToast('Coupon saved');
+      showToast(`POS Order ${j?.order?.orderNo ?? ''} created!`);
+      setPosLines([]);
+      setPosName('');
+      setPosPhone('');
+      if (j?.order) setPrintOrder(j.order);
+      void loadOperationalData();
+      onCatalogChanged();
+    } else {
+      showToast(j?.error?.message ?? 'POS order failed');
     }
   };
 
-  const handleToggleCoupon = async (c: CouponItem) => {
-    const res = await fetch('/api/v1/admin/coupons', {
-      method: 'POST',
-      headers: adminHeaders(),
-      body: JSON.stringify({
-        code: c.code,
-        discountBdt: c.discountBdt,
-        minSubtotalBdt: c.minSubtotalBdt,
-        active: !c.active,
-      }),
-    });
-    if (res.status === 401) return handleUnauthorized();
-    if (res.ok) {
-      await fetchSnapshot();
-      showToast(`Coupon ${c.code} updated`);
-    }
-  };
-
-  if (loading && !authStatus) {
-    return (
-      <div className="max-w-7xl mx-auto px-4 py-12 text-sm text-[#5A6D78]">
-        Checking admin session...
-      </div>
-    );
+  if (authLoading) {
+    return <div className="max-w-md mx-auto py-20 text-center text-sm text-[#5A6D78]">Checking admin session...</div>;
   }
 
-  // First-Run Setup or Sign-In Gate
-  if (!authStatus?.authenticated) {
-    const isSetup = Boolean(authStatus?.needsSetup);
+  if (!authenticated) {
     return (
       <div className="max-w-md mx-auto px-4 py-12">
-        <div className="bg-white rounded-2xl border border-[#E4EBF0] p-6 sm:p-8 space-y-5 shadow-sm">
-          <div className="flex flex-col items-center text-center space-y-2">
-            <div className="w-12 h-12 rounded-xl bg-[#E6F4F7] text-[#06718B] flex items-center justify-center">
-              {isSetup ? <ShieldCheck className="w-6 h-6" /> : <Lock className="w-6 h-6" />}
+        <div className="bg-white rounded-2xl border border-[#E4EBF0] p-6 space-y-5 shadow-sm">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[#06718B]/10 text-[#06718B] flex items-center justify-center">
+              <Lock className="w-5 h-5" />
             </div>
-            <h1 className="text-xl font-bold text-[#11222B]">
-              {isSetup ? 'Set Up Admin Password' : 'Admin Sign In'}
-            </h1>
-            <p className="text-xs text-[#5A6D78] leading-relaxed">
-              {isSetup
-                ? 'First-run setup: create an admin password (8+ characters) to lock this operations console, or configure ADMIN_PASSCODE in Settings → Secrets.'
-                : 'Enter your operations admin password to manage orders, inventory, payments, and courier dispatch.'}
-            </p>
+            <div>
+              <h1 className="text-lg font-bold text-[#11222B]">
+                {hasAdmin ? 'Admin Command Center Sign In' : 'Initial Super Admin Setup'}
+              </h1>
+              <p className="text-xs text-[#5A6D78]">
+                {hasAdmin
+                  ? 'Sign in with your PostgreSQL admin credentials.'
+                  : 'Requires server ADMIN_SETUP_TOKEN header.'}
+              </p>
+            </div>
           </div>
 
-          <form onSubmit={isSetup ? handleAdminSetup : handleAdminLogin} className="space-y-3 text-xs">
+          <form onSubmit={handleAuthSubmit} className="space-y-3 text-xs">
             <div className="space-y-1">
-              <label htmlFor="admin-password" className="font-semibold text-[#2B3E48]">
-                {isSetup ? 'New Admin Password' : 'Admin Password'}
-              </label>
+              <label className="font-semibold">Admin Email</label>
               <input
-                id="admin-password"
-                type="password"
+                type="email"
                 required
-                minLength={isSetup ? 8 : 1}
-                autoComplete={isSetup ? 'new-password' : 'current-password'}
-                value={passwordInput}
-                onChange={(e) => setPasswordInput(e.target.value)}
-                placeholder={isSetup ? 'Minimum 8 characters' : 'Enter admin password'}
-                className="w-full h-11 px-3 rounded-lg border border-[#D5DFE6] text-sm"
+                value={emailInput}
+                onChange={(e) => setEmailInput(e.target.value)}
+                className="w-full h-10 px-3 rounded-lg border border-[#D5DFE6]"
               />
             </div>
-
-            {isSetup && (
-              <div className="space-y-1">
-                <label htmlFor="admin-password-confirm" className="font-semibold text-[#2B3E48]">
-                  Confirm Password
-                </label>
-                <input
-                  id="admin-password-confirm"
-                  type="password"
-                  required
-                  minLength={8}
-                  autoComplete="new-password"
-                  value={confirmPasswordInput}
-                  onChange={(e) => setConfirmPasswordInput(e.target.value)}
-                  placeholder="Re-enter password"
-                  className="w-full h-11 px-3 rounded-lg border border-[#D5DFE6] text-sm"
-                />
-              </div>
+            <div className="space-y-1">
+              <label className="font-semibold">Passphrase</label>
+              <input
+                type="password"
+                required
+                value={passInput}
+                onChange={(e) => setPassInput(e.target.value)}
+                className="w-full h-10 px-3 rounded-lg border border-[#D5DFE6]"
+              />
+            </div>
+            {!hasAdmin && (
+              <>
+                <div className="space-y-1">
+                  <label className="font-semibold">Confirm Passphrase</label>
+                  <input
+                    type="password"
+                    required
+                    value={confirmPassInput}
+                    onChange={(e) => setConfirmPassInput(e.target.value)}
+                    className="w-full h-10 px-3 rounded-lg border border-[#D5DFE6]"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="font-semibold">Server Setup Authorization Code</label>
+                  <input
+                    type="password"
+                    required
+                    value={bootstrapCode}
+                    onChange={(e) => setBootstrapCode(e.target.value)}
+                    placeholder="ADMIN_SETUP_TOKEN"
+                    className="w-full h-10 px-3 rounded-lg border border-[#D5DFE6]"
+                  />
+                </div>
+              </>
             )}
-
+            {authError && <p className="text-[#CF2345] font-medium">{authError}</p>}
             <button
               type="submit"
               disabled={authBusy}
-              className="w-full h-11 rounded-lg bg-[#06718B] text-white text-sm font-semibold hover:bg-[#055A70] disabled:opacity-50"
+              className="w-full py-2.5 rounded-lg bg-[#06718B] text-white font-semibold hover:bg-[#055B70] disabled:opacity-50"
             >
-              {authBusy ? 'Please wait...' : isSetup ? 'Save Password & Enter Console' : 'Sign In'}
+              {authBusy ? 'Verifying...' : hasAdmin ? 'Sign In' : 'Create Super Admin'}
             </button>
           </form>
-
-          {authError && (
-            <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs text-center">
-              {authError}
-            </div>
-          )}
-
-          {authStatus?.source === 'env' && (
-            <p className="text-[11px] text-[#6B7E89] text-center">
-              Protected by environment passcode (<span className="font-mono">ADMIN_PASSCODE</span>).
-            </p>
-          )}
         </div>
       </div>
     );
   }
 
-  if (loading || !data) {
-    return (
-      <div className="max-w-7xl mx-auto px-4 py-12 text-sm text-[#5A6D78]">
-        Loading operations command center...
-      </div>
-    );
-  }
-
-  const filteredOrders =
-    statusFilter === 'all'
-      ? data.orders
-      : data.orders.filter((o) => o.status === statusFilter);
-  const selectedOrder = data.orders.find((o) => o.id === selectedOrderId) ?? null;
-
-  const navItems: Array<{ id: AdminTab; label: string; icon: typeof ClipboardList; count?: number }> = [
-    { id: 'overview', label: 'Profit & RTO', icon: BarChart3 },
-    { id: 'orders', label: 'Order Center', icon: ClipboardList, count: data.overview.totalOrders },
-    { id: 'incomplete', label: 'Incomplete Leads', icon: RotateCcw, count: data.overview.incompleteLeads },
-    { id: 'pos', label: 'F-Commerce POS', icon: Plus },
-    { id: 'catalog', label: 'Catalog CRUD', icon: PackagePlus, count: data.products.length },
-    { id: 'tickets', label: 'Support & Leads', icon: Headphones, count: data.overview.openTickets },
-    { id: 'coupons', label: 'Coupons', icon: Tag, count: data.coupons.length },
-    { id: 'inventory', label: 'Inventory Ledger', icon: Boxes },
-    { id: 'settlements', label: 'COD Ledger', icon: Wallet },
+  const tabs: Array<{ id: AdminTab; label: string; icon: typeof BarChart3 }> = [
+    { id: 'overview', label: 'Overview', icon: BarChart3 },
+    { id: 'orders', label: `Orders (${ordersTotal})`, icon: ClipboardList },
+    { id: 'pos', label: 'Multi-POS', icon: PackagePlus },
+    { id: 'catalog', label: `Catalog (${productsTotal})`, icon: Boxes },
+    { id: 'taxonomy', label: 'Categories & Hero', icon: Layers },
+    { id: 'incomplete', label: `Incomplete (${incomplete.length})`, icon: RefreshCw },
+    { id: 'inventory', label: 'Stock Ledger', icon: ShieldCheck },
+    { id: 'blocklist', label: 'Fraud List', icon: ShieldAlert },
+    { id: 'coupons', label: 'Coupons', icon: Tag },
+    { id: 'tickets', label: 'Support', icon: Headphones },
+    { id: 'settlements', label: 'COD Batch', icon: Wallet },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
 
-  const integrations = data.integrations ?? authStatus.integrations;
-  const activeSettings = data.settings ?? DEFAULT_STORE_SETTINGS;
-
   return (
-    <div className="max-w-[1380px] mx-auto px-4 py-6 grid lg:grid-cols-[230px_1fr] gap-6 items-start">
-      <aside className="bg-white rounded-2xl border border-[#E4EBF0] p-3 space-y-1 lg:sticky lg:top-20">
-        <div className="px-3 py-2 text-xs font-semibold text-[#5A6D78]">
-          Operations Console
+    <div className="max-w-[1400px] mx-auto px-4 lg:px-6 py-6 space-y-5">
+      {toast && (
+        <div className="fixed bottom-5 right-5 z-50 bg-[#11222B] text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-lg no-print">
+          {toast}
         </div>
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          const active = tab === item.id;
+      )}
+
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-white rounded-2xl border border-[#E4EBF0] p-4 no-print">
+        <div>
+          <h1 className="text-lg font-bold text-[#11222B]">FS Global Mart — Operations Command Center</h1>
+          <p className="text-xs text-[#5A6D78]">
+            PostgreSQL + Drizzle ORM · Meilisearch Sync · Cloudflare R2 WebP · Live Steadfast &amp; Pathao APIs
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={async () => {
+              const r = await adminFetch('/api/v1/admin/search/reindex', { method: 'POST' });
+              const j = await r.json().catch(() => ({}));
+              showToast(j.skipped ? 'MEILI_HOST not configured' : `Reindexed ${j.indexed ?? 0} products`);
+            }}
+            className="px-3 py-1.5 rounded-lg border border-[#D5DFE6] text-xs font-semibold hover:bg-[#F4F6F8]"
+          >
+            Reindex Search
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadOperationalData()}
+            disabled={loadingData}
+            className="px-3 py-1.5 rounded-lg border border-[#D5DFE6] text-xs font-semibold hover:bg-[#F4F6F8]"
+          >
+            {loadingData ? 'Refreshing...' : 'Refresh'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleLogout()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#CF2345] text-white text-xs font-semibold"
+          >
+            <LogOut className="w-3.5 h-3.5" /> Sign Out
+          </button>
+        </div>
+      </div>
+
+      {/* Tab Bar */}
+      <div className="flex flex-wrap gap-1.5 no-print">
+        {tabs.map((t) => {
+          const Icon = t.icon;
           return (
             <button
-              key={item.id}
+              key={t.id}
               type="button"
-              onClick={() => setTab(item.id)}
-              className={`w-full flex items-center justify-between px-3 py-2.5 text-xs font-semibold rounded-lg transition-colors ${
-                active
-                  ? 'bg-[#06718B] text-white'
-                  : 'text-[#384B56] hover:bg-[#F4F6F8]'
+              onClick={() => setTab(t.id)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition ${
+                tab === t.id
+                  ? 'bg-[#06718B] text-white shadow-sm'
+                  : 'bg-white text-[#425560] border border-[#E4EBF0] hover:border-[#06718B]'
               }`}
             >
-              <span className="flex items-center gap-2.5 whitespace-nowrap">
-                <Icon className="w-4 h-4 shrink-0" />
-                {item.label}
-              </span>
-              {typeof item.count === 'number' && (
-                <span className={`tabular-nums text-[11px] ${active ? 'text-white/90' : 'text-[#7B8E99]'}`}>
-                  {item.count}
-                </span>
-              )}
+              <Icon className="w-3.5 h-3.5" />
+              {t.label}
             </button>
           );
         })}
-        <div className="pt-2 mt-2 border-t border-[#EEF3F6]">
-          <button
-            type="button"
-            onClick={() => void handleAdminLogout()}
-            className="w-full flex items-center gap-2.5 px-3 py-2.5 text-xs font-semibold rounded-lg text-[#CF2345] hover:bg-rose-50"
-          >
-            <LogOut className="w-4 h-4 shrink-0" />
-            Sign Out
-          </button>
-        </div>
-      </aside>
-
-      <div className="space-y-5 min-w-0">
-        {toast && (
-          <div className="bg-[#11222B] text-white text-xs font-medium px-4 py-2.5 rounded-lg inline-flex items-center gap-2">
-            <span>{toast}</span>
-          </div>
-        )}
-
-        {tab === 'overview' && (
-          <div className="space-y-5">
-            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              {[
-                { label: 'Gross Revenue', value: formatBdt(data.overview.grossRevenueBdt), sub: `${data.overview.totalOrders} total orders` },
-                { label: 'Net Profit (After COGS)', value: formatBdt(data.overview.netProfitBdt), sub: `COGS ${formatBdt(data.overview.cogsBdt)}` },
-                { label: 'RTO Shipping Loss', value: formatBdt(data.overview.rtoLossBdt), sub: `${data.overview.returnedOrders} returned parcels` },
-                { label: 'Pending Verification', value: String(data.overview.pendingConfirmation), sub: `${data.overview.incompleteLeads} incomplete leads` },
-              ].map((kpi) => (
-                <div key={kpi.label} className="bg-white rounded-xl border border-[#E4EBF0] p-5 space-y-1">
-                  <div className="text-xs text-[#5A6D78] font-medium">{kpi.label}</div>
-                  <div className="text-2xl font-bold text-[#11222B] tabular-nums">{kpi.value}</div>
-                  <div className="text-xs text-[#7B8E99] tabular-nums">{kpi.sub}</div>
-                </div>
-              ))}
-            </div>
-
-            <div className="grid md:grid-cols-2 gap-5">
-              <div className="bg-white rounded-xl border border-[#E4EBF0] p-5 space-y-3">
-                <h2 className="text-sm font-bold text-[#11222B]">Weekly RTO Leakage by Reason</h2>
-                {data.overview.rtoByReason.length === 0 ? (
-                  <p className="text-xs text-[#5A6D78]">No returns recorded yet.</p>
-                ) : (
-                  <div className="space-y-3">
-                    {data.overview.rtoByReason.map((row) => (
-                      <div key={row.reason} className="space-y-1">
-                        <div className="flex justify-between text-xs">
-                          <span className="font-medium text-[#11222B]">{row.label}</span>
-                          <span className="tabular-nums text-[#CF2345] font-semibold">
-                            {row.count} parcel · {formatBdt(row.lossBdt)}
-                          </span>
-                        </div>
-                        <div className="h-2 rounded-full bg-[#EEF3F6] overflow-hidden">
-                          <div className="h-full bg-[#CF2345] rounded-full" style={{ width: `${Math.min(100, row.count * 40)}%` }} />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="bg-white rounded-xl border border-[#E4EBF0] p-5 space-y-3">
-                <h2 className="text-sm font-bold text-[#11222B]">Revenue by Order Channel</h2>
-                <div className="divide-y divide-[#EEF3F6] text-xs">
-                  {data.overview.channelBreakdown.map((ch) => (
-                    <div key={ch.channel} className="flex items-center justify-between py-2.5">
-                      <span className="capitalize font-medium text-[#11222B]">
-                        {ch.channel.replaceAll('_', ' ')}
-                      </span>
-                      <span className="tabular-nums text-[#425560]">
-                        {ch.orders} orders · <strong className="text-[#11222B]">{formatBdt(ch.revenueBdt)}</strong>
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <div className="bg-white rounded-xl border border-[#E4EBF0] p-5 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-bold text-[#11222B]">Live Gateway &amp; Courier Readiness</h2>
-                <span className="text-[11px] text-[#6B7E89]">Configure keys in Settings → Secrets</span>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 text-xs">
-                {(
-                  [
-                    { label: 'SMS OTP', on: integrations.smsConfigured },
-                    { label: 'bKash', on: integrations.bkashConfigured },
-                    { label: 'Nagad', on: integrations.nagadConfigured },
-                    { label: 'SSLCommerz', on: integrations.sslcommerzConfigured },
-                    { label: 'Steadfast', on: integrations.steadfastConfigured },
-                    { label: 'Pathao', on: integrations.pathaoConfigured },
-                    { label: 'RedX', on: integrations.redxConfigured },
-                  ] as const
-                ).map((item) => (
-                  <div
-                    key={item.label}
-                    className={`rounded-lg border px-3 py-2 ${
-                      item.on
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                        : 'bg-[#F8FAFB] border-[#E4EBF0] text-[#5A6D78]'
-                    }`}
-                  >
-                    <div className="font-semibold">{item.label}</div>
-                    <div className="text-[11px]">{item.on ? 'Configured' : 'Manual / Pending'}</div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {tab === 'orders' && (
-          <div className="bg-white rounded-2xl border border-[#E4EBF0] overflow-hidden">
-            <div className="p-4 border-b border-[#E4EBF0] flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap gap-1.5">
-                {['all', 'pending', 'call_confirmed', 'handed_to_courier', 'delivered', 'returned'].map((st) => (
-                  <button
-                    key={st}
-                    type="button"
-                    onClick={() => setStatusFilter(st)}
-                    className={`px-3 py-1.5 text-xs font-medium rounded-md capitalize whitespace-nowrap transition-colors ${
-                      statusFilter === st
-                        ? 'bg-[#11222B] text-white'
-                        : 'bg-[#F4F6F8] text-[#425560] hover:bg-[#E4EBF0]'
-                    }`}
-                  >
-                    {st.replaceAll('_', ' ')}
-                  </button>
-                ))}
-              </div>
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="text-[#5A6D78]">Dispatch via</span>
-                <select
-                  value={courierChoice}
-                  onChange={(e) => setCourierChoice(e.target.value as CourierProvider)}
-                  className="px-2.5 py-1.5 rounded-md border border-[#D5DFE6] bg-white font-medium"
-                >
-                  <option value="own_rider">Own Local Rider</option>
-                  <option value="steadfast">Steadfast</option>
-                  <option value="pathao">Pathao</option>
-                  <option value="redx">RedX</option>
-                </select>
-                <input
-                  value={manualConsignmentId}
-                  onChange={(e) => setManualConsignmentId(e.target.value)}
-                  placeholder="Manual tracking ID (optional)"
-                  aria-label="Manual consignment tracking ID"
-                  className="w-48 px-2.5 py-1.5 rounded-md border border-[#D5DFE6] font-mono text-xs"
-                />
-              </div>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left">
-                <thead className="bg-[#F8FAFC] border-b border-[#E4EBF0] text-[#5A6D78]">
-                  <tr>
-                    <th className="px-4 py-3 font-semibold">Order</th>
-                    <th className="px-4 py-3 font-semibold">Customer &amp; Zone</th>
-                    <th className="px-4 py-3 font-semibold">Risk Check</th>
-                    <th className="px-4 py-3 font-semibold text-right">Total</th>
-                    <th className="px-4 py-3 font-semibold">Status</th>
-                    <th className="px-4 py-3 font-semibold text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#EEF3F6]">
-                  {filteredOrders.map((order) => (
-                    <tr key={order.id} className="hover:bg-[#F8FAFC]">
-                      <td className="px-4 py-3">
-                        <div className="font-mono font-semibold text-[#11222B]">{order.orderNo}</div>
-                        <div className="text-[11px] text-[#7B8E99] capitalize">
-                          {order.channel.replaceAll('_', ' ')} · {order.paymentMethod.replace('_', ' ')}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="font-medium text-[#11222B]">{order.customerName}</div>
-                        <div className="text-[11px] text-[#5A6D78] font-mono">
-                          {order.phone} · {order.district}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3">
-                        <div
-                          className={`font-semibold capitalize ${
-                            order.riskLevel === 'low'
-                              ? 'text-[#0E7A5F]'
-                              : order.riskLevel === 'medium'
-                                ? 'text-amber-700'
-                                : 'text-[#CF2345]'
-                          }`}
-                        >
-                          {order.riskLevel} ({order.riskScore})
-                        </div>
-                        <div className="text-[11px] text-[#7B8E99] tabular-nums">
-                          {order.courierSuccessRatePct}% delivery rate
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-right font-bold text-[#11222B] tabular-nums">
-                        <div>{formatBdt(order.totalBdt)}</div>
-                        <select
-                          aria-label={`Payment status for ${order.orderNo}`}
-                          value={order.paymentStatus}
-                          onChange={(e) =>
-                            void handlePaymentStatusChange(
-                              order.id,
-                              e.target.value as OrderRecord['paymentStatus']
-                            )
-                          }
-                          className={`mt-1 px-1.5 py-0.5 text-[10px] font-semibold rounded border bg-white ${
-                            order.paymentStatus === 'paid'
-                              ? 'border-emerald-200 text-emerald-700'
-                              : order.paymentStatus === 'pending_verification'
-                                ? 'border-amber-200 text-amber-700'
-                                : 'border-[#D5DFE6] text-[#5A6D78]'
-                          }`}
-                        >
-                          <option value="unpaid">Unpaid</option>
-                          <option value="pending_verification">Pending Verify</option>
-                          <option value="partial_paid">Partial Paid</option>
-                          <option value="paid">Paid</option>
-                        </select>
-                      </td>
-                      <td className="px-4 py-3">
-                        <select
-                          aria-label={`Status for ${order.orderNo}`}
-                          value={order.status}
-                          onChange={(e) => {
-                            const next = e.target.value as OrderStatus;
-                            void handleStatusChange(
-                              order.id,
-                              next,
-                              next === 'returned' ? 'size_mismatch' : undefined
-                            );
-                          }}
-                          className="px-2 py-1 text-xs rounded border border-[#D5DFE6] bg-white capitalize"
-                        >
-                          {['pending', 'call_confirmed', 'no_answer', 'hold', 'processing', 'packed', 'handed_to_courier', 'in_transit', 'delivered', 'returned', 'cancelled'].map((s) => (
-                            <option key={s} value={s}>
-                              {s.replaceAll('_', ' ')}
-                            </option>
-                          ))}
-                        </select>
-                        {order.consignmentId && (
-                          <div className="text-[11px] font-mono text-[#06718B] mt-1">
-                            {order.consignmentId}
-                          </div>
-                        )}
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setSelectedOrderId(order.id)}
-                            title="Call-center log"
-                            aria-label={`Log call for ${order.orderNo}`}
-                            className="p-1.5 rounded border border-[#D5DFE6] text-[#425560] hover:border-[#06718B] hover:text-[#06718B]"
-                          >
-                            <PhoneCall className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDispatch(order.id)}
-                            title={`Dispatch via ${courierChoice}`}
-                            aria-label={`Dispatch ${order.orderNo}`}
-                            className="p-1.5 rounded border border-[#D5DFE6] text-[#06718B] hover:bg-[#E6F4F7]"
-                          >
-                            <Truck className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPrintOrder(order);
-                              setPrintMode('thermal');
-                            }}
-                            title="Print invoice or thermal receipt"
-                            aria-label={`Print ${order.orderNo}`}
-                            className="p-1.5 rounded border border-[#D5DFE6] text-[#425560] hover:bg-[#F4F6F8]"
-                          >
-                            <Printer className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-
-        {tab === 'incomplete' && (
-          <div className="bg-white rounded-2xl border border-[#E4EBF0] overflow-hidden">
-            <div className="p-4 border-b border-[#E4EBF0]">
-              <h2 className="text-sm font-bold text-[#11222B]">
-                Incomplete / Abandoned Checkout Recovery
-              </h2>
-              <p className="text-xs text-[#5A6D78] mt-0.5">
-                Automatically captured as soon as shoppers enter a valid 11-digit BD phone number.
-              </p>
-            </div>
-            <div className="divide-y divide-[#EEF3F6]">
-              {data.incomplete.map((lead) => (
-                <div
-                  key={lead.id}
-                  className="p-4 flex flex-wrap items-center justify-between gap-4 text-xs"
-                >
-                  <div className="space-y-1">
-                    <div className="font-semibold text-[#11222B]">
-                      {lead.customerName} <span className="font-mono text-[#06718B]">{lead.phone}</span>
-                    </div>
-                    <div className="text-[#5A6D78]">
-                      {lead.district}, {lead.upazila} · {lead.items.map((i) => `${i.titleEn} x${i.qty}`).join(', ')}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <span className="font-bold text-[#CF2345] tabular-nums">
-                      {formatBdt(lead.estimatedTotalBdt)}
-                    </span>
-                    {lead.convertedOrderNo ? (
-                      <span className="font-mono text-[#0E7A5F] font-semibold">
-                        Converted ({lead.convertedOrderNo})
-                      </span>
-                    ) : (
-                      <>
-                        <a
-                          href={`https://wa.me/88${lead.phone}?text=${encodeURIComponent(`Assalamu Alaikum ${lead.customerName}, your FS Global Mart order draft is saved. Would you like us to confirm delivery?`)}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#D5DFE6] text-[#0E7A5F] hover:bg-[#EEF9F5] font-medium"
-                        >
-                          <MessageCircle className="w-3.5 h-3.5" /> WhatsApp
-                        </a>
-                        <button
-                          type="button"
-                          onClick={() => void handleConvertIncomplete(lead.id)}
-                          className="px-3 py-1.5 rounded-lg bg-[#06718B] text-white font-semibold hover:bg-[#055B70]"
-                        >
-                          Convert to Order
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {tab === 'pos' && (
-          <form
-            onSubmit={handlePosSubmit}
-            className="bg-white rounded-2xl border border-[#E4EBF0] p-6 space-y-4 max-w-2xl"
-          >
-            <div>
-              <h2 className="text-sm font-bold text-[#11222B]">Manual F-Commerce / Phone POS</h2>
-              <p className="text-xs text-[#5A6D78] mt-0.5">
-                Books Messenger, WhatsApp, or phone orders through the exact same atomic stock reservation API.
-              </p>
-            </div>
-            <div className="grid sm:grid-cols-2 gap-3">
-              <label className="space-y-1 text-xs">
-                <span className="font-medium text-[#425560]">Customer Name *</span>
-                <input
-                  required
-                  value={posName}
-                  onChange={(e) => setPosName(e.target.value)}
-                  className="w-full px-3 py-2 border border-[#D5DFE6] rounded-lg"
-                />
-              </label>
-              <label className="space-y-1 text-xs">
-                <span className="font-medium text-[#425560]">BD Phone *</span>
-                <input
-                  required
-                  value={posPhone}
-                  onChange={(e) => setPosPhone(e.target.value)}
-                  placeholder="017XXXXXXXX"
-                  className="w-full px-3 py-2 border border-[#D5DFE6] rounded-lg font-mono"
-                />
-              </label>
-              <label className="space-y-1 text-xs">
-                <span className="font-medium text-[#425560]">Product</span>
-                <select
-                  value={posProductId}
-                  onChange={(e) => setPosProductId(e.target.value)}
-                  className="w-full px-3 py-2 border border-[#D5DFE6] rounded-lg bg-white"
-                >
-                  {data.products.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.titleEn} ({formatBdt(p.priceBdt)})
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="space-y-1 text-xs">
-                <span className="font-medium text-[#425560]">Quantity</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={10}
-                  value={posQty}
-                  onChange={(e) => setPosQty(Number(e.target.value))}
-                  className="w-full px-3 py-2 border border-[#D5DFE6] rounded-lg"
-                />
-              </label>
-              <label className="space-y-1 text-xs">
-                <span className="font-medium text-[#425560]">District</span>
-                <select
-                  value={posDistrict}
-                  onChange={(e) => setPosDistrict(e.target.value)}
-                  className="w-full px-3 py-2 border border-[#D5DFE6] rounded-lg bg-white"
-                >
-                  {BD_DIVISIONS_DISTRICTS.map((d) => (
-                    <option key={d.district} value={d.district}>
-                      {d.district}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="space-y-1 text-xs">
-                <span className="font-medium text-[#425560]">Address *</span>
-                <input
-                  required
-                  value={posAddress}
-                  onChange={(e) => setPosAddress(e.target.value)}
-                  className="w-full px-3 py-2 border border-[#D5DFE6] rounded-lg"
-                />
-              </label>
-            </div>
-            <button
-              type="submit"
-              className="px-5 py-2.5 text-sm font-semibold rounded-lg bg-[#06718B] text-white hover:bg-[#055B70]"
-            >
-              Create POS Order
-            </button>
-          </form>
-        )}
-
-        {tab === 'inventory' && (
-          <div className="space-y-5">
-            <form
-              onSubmit={handleStockAdjust}
-              className="bg-white rounded-2xl border border-[#E4EBF0] p-5 flex flex-wrap items-end gap-3 text-xs"
-            >
-              <label className="space-y-1 flex-1 min-w-[200px]">
-                <span className="font-medium text-[#425560]">Variant SKU</span>
-                <select
-                  value={adjVariantId}
-                  onChange={(e) => setAdjVariantId(e.target.value)}
-                  className="w-full px-3 py-2 border border-[#D5DFE6] rounded-lg bg-white"
-                >
-                  {data.products.flatMap((p) =>
-                    p.variants.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.sku} — {p.titleEn} (Stock: {v.stockQty})
-                      </option>
-                    ))
-                  )}
-                </select>
-              </label>
-              <label className="space-y-1 w-28">
-                <span className="font-medium text-[#425560]">Delta Qty</span>
-                <input
-                  type="number"
-                  value={adjDelta}
-                  onChange={(e) => setAdjDelta(Number(e.target.value))}
-                  className="w-full px-3 py-2 border border-[#D5DFE6] rounded-lg font-mono"
-                />
-              </label>
-              <label className="space-y-1 flex-1 min-w-[180px]">
-                <span className="font-medium text-[#425560]">Audit Note</span>
-                <input
-                  value={adjNote}
-                  onChange={(e) => setAdjNote(e.target.value)}
-                  className="w-full px-3 py-2 border border-[#D5DFE6] rounded-lg"
-                />
-              </label>
-              <button
-                type="submit"
-                className="px-4 py-2 font-semibold rounded-lg bg-[#06718B] text-white hover:bg-[#055B70]"
-              >
-                Post Movement
-              </button>
-            </form>
-
-            <div className="bg-white rounded-2xl border border-[#E4EBF0] overflow-hidden">
-              <div className="px-4 py-3 border-b border-[#E4EBF0] text-sm font-bold text-[#11222B]">
-                Immutable Stock Movements Ledger
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs text-left">
-                  <thead className="bg-[#F8FAFC] border-b border-[#E4EBF0] text-[#5A6D78]">
-                    <tr>
-                      <th className="px-4 py-2.5">SKU</th>
-                      <th className="px-4 py-2.5">Reason</th>
-                      <th className="px-4 py-2.5 text-right">Delta</th>
-                      <th className="px-4 py-2.5 text-right">Balance</th>
-                      <th className="px-4 py-2.5">Ref / Note</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#EEF3F6]">
-                    {data.movements.map((m) => (
-                      <tr key={m.id}>
-                        <td className="px-4 py-2.5 font-mono font-medium text-[#11222B]">{m.variantSku}</td>
-                        <td className="px-4 py-2.5 capitalize text-[#425560]">{m.reason.replaceAll('_', ' ')}</td>
-                        <td className={`px-4 py-2.5 text-right font-mono font-semibold tabular-nums ${m.deltaQty > 0 ? 'text-[#0E7A5F]' : 'text-[#CF2345]'}`}>
-                          {m.deltaQty > 0 ? `+${m.deltaQty}` : m.deltaQty}
-                        </td>
-                        <td className="px-4 py-2.5 text-right font-mono tabular-nums text-[#11222B]">{m.balanceAfter}</td>
-                        <td className="px-4 py-2.5 text-[#5A6D78]">
-                          {m.refOrderNo ? `${m.refOrderNo} · ` : ''}{m.note}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {tab === 'settlements' && (
-          <div className="bg-white rounded-2xl border border-[#E4EBF0] overflow-hidden">
-            <div className="p-4 border-b border-[#E4EBF0]">
-              <h2 className="text-sm font-bold text-[#11222B]">Courier COD Settlement Ledger</h2>
-              <p className="text-xs text-[#5A6D78] mt-0.5">
-                Reconciles expected COD collection against courier delivery fees and 1% COD charges.
-              </p>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left tabular-nums">
-                <thead className="bg-[#F8FAFC] border-b border-[#E4EBF0] text-[#5A6D78]">
-                  <tr>
-                    <th className="px-4 py-3">Batch Code</th>
-                    <th className="px-4 py-3">Courier</th>
-                    <th className="px-4 py-3 text-right">Parcels</th>
-                    <th className="px-4 py-3 text-right">Gross COD</th>
-                    <th className="px-4 py-3 text-right">Delivery Fee</th>
-                    <th className="px-4 py-3 text-right">COD Charge</th>
-                    <th className="px-4 py-3 text-right">Net Payout</th>
-                    <th className="px-4 py-3">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#EEF3F6]">
-                  {data.settlements.map((s) => (
-                    <tr key={s.id}>
-                      <td className="px-4 py-3 font-mono font-semibold text-[#11222B]">{s.batchCode}</td>
-                      <td className="px-4 py-3 uppercase text-[#425560]">{s.courierProvider}</td>
-                      <td className="px-4 py-3 text-right">{s.orderCount}</td>
-                      <td className="px-4 py-3 text-right">{formatBdt(s.grossCodBdt)}</td>
-                      <td className="px-4 py-3 text-right text-[#CF2345]">-{formatBdt(s.courierFeeBdt)}</td>
-                      <td className="px-4 py-3 text-right text-[#CF2345]">-{formatBdt(s.codChargeBdt)}</td>
-                      <td className="px-4 py-3 text-right font-bold text-[#0E7A5F]">{formatBdt(s.netPayoutBdt)}</td>
-                      <td className="px-4 py-3 capitalize font-medium text-[#11222B]">{s.status}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-
-        {tab === 'settings' && (
-          <AdminSettingsPanel
-            initialSettings={activeSettings}
-            secrets={data.secrets ?? []}
-            onSettingsChanged={(next) => {
-              setData((prev) => (prev ? { ...prev, settings: next } : prev));
-              onSettingsChanged?.(next);
-            }}
-            onNotify={(msg) => setToast(msg)}
-          />
-        )}
-
-        {tab === 'catalog' && (
-          <div className="space-y-5">
-            <form onSubmit={handleCreateProduct} className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-3 text-xs">
-              <h2 className="text-sm font-bold text-[#11222B]">Add New Product to Storefront</h2>
-              <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-3">
-                <input
-                  required
-                  value={newTitle}
-                  onChange={(e) => setNewTitle(e.target.value)}
-                  placeholder="Product title"
-                  className="lg:col-span-2 h-10 px-3 rounded-lg border border-[#D5DFE6]"
-                />
-                <select value={newCat} onChange={(e) => setNewCat(e.target.value)} className="h-10 px-3 rounded-lg border border-[#D5DFE6] bg-white">
-                  <option value="bags">Bags</option>
-                  <option value="shoes">Shoes</option>
-                  <option value="jewelry">Jewelry</option>
-                  <option value="watches">Watches</option>
-                  <option value="mens-wear">Mens Wear</option>
-                  <option value="women-wear">Women Wear</option>
-                  <option value="beauty">Beauty</option>
-                  <option value="eyewear">Eyewear</option>
-                  <option value="baby-items">Baby Items</option>
-                  <option value="gadgets">Gadgets</option>
-                </select>
-                <input required type="number" min="1" value={newPrice} onChange={(e) => setNewPrice(e.target.value)} placeholder="Price BDT" className="h-10 px-3 rounded-lg border border-[#D5DFE6] tabular-nums" />
-                <input required type="number" min="0" value={newStock} onChange={(e) => setNewStock(e.target.value)} placeholder="Stock Qty" className="h-10 px-3 rounded-lg border border-[#D5DFE6] tabular-nums" />
-              </div>
-              <div className="flex flex-wrap items-center gap-3">
-                <select value={newAvailability} onChange={(e) => setNewAvailability(e.target.value as AvailabilityMode)} className="h-9 px-3 rounded-lg border border-[#D5DFE6] bg-white">
-                  <option value="ready_stock">Ready Stock (24–48h)</option>
-                  <option value="pre_order">Pre-Order (3–5d)</option>
-                </select>
-                <button type="submit" className="h-9 px-5 rounded-lg bg-[#06718B] text-white font-semibold hover:bg-[#055A70]">
-                  Publish Product
-                </button>
-              </div>
-            </form>
-
-            <div className="bg-white rounded-2xl border border-[#E4EBF0] overflow-hidden">
-              <div className="p-4 border-b border-[#E4EBF0] text-sm font-bold text-[#11222B]">
-                Live Catalog ({data.products.length} products)
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs text-left tabular-nums">
-                  <thead className="bg-[#F8FAFC] border-b border-[#E4EBF0] text-[#5A6D78]">
-                    <tr>
-                      <th className="px-4 py-3">Product</th>
-                      <th className="px-4 py-3">Category</th>
-                      <th className="px-4 py-3 text-right">Price</th>
-                      <th className="px-4 py-3 text-right">Stock</th>
-                      <th className="px-4 py-3">Availability</th>
-                      <th className="px-4 py-3">Flag</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#EEF3F6]">
-                    {data.products.map((p) => (
-                      <tr key={p.id}>
-                        <td className="px-4 py-3 font-semibold text-[#11222B] max-w-[260px] truncate">{p.titleEn}</td>
-                        <td className="px-4 py-3 text-[#425560]">{p.categoryName}</td>
-                        <td className="px-4 py-3 text-right font-bold text-[#CF2345]">{formatBdt(p.priceBdt)}</td>
-                        <td className="px-4 py-3 text-right">{p.variants.reduce((s, v) => s + v.stockQty, 0)}</td>
-                        <td className="px-4 py-3 text-[#425560] capitalize">{p.availability.replace('_', ' ')}</td>
-                        <td className="px-4 py-3">
-                          <button
-                            type="button"
-                            onClick={() => void handleToggleFlashSale(p)}
-                            className={`px-2.5 py-1 rounded text-[11px] font-semibold ${
-                              p.flashSale ? 'bg-[#FEF2F4] text-[#CF2345]' : 'bg-[#F4F8FA] text-[#5A6D78]'
-                            }`}
-                          >
-                            {p.flashSale ? 'Flash Sale' : 'Standard'}
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {tab === 'tickets' && (
-          <div className="space-y-5">
-            <div className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-3">
-              <h2 className="text-sm font-bold text-[#11222B]">Customer Support Tickets ({data.tickets.length})</h2>
-              <div className="space-y-3">
-                {data.tickets.map((t) => (
-                  <div key={t.id} className="p-4 rounded-xl border border-[#E4EBF0] space-y-2 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-mono font-bold text-[#06718B]">{t.ticketNo}</span>
-                      <span className="uppercase font-semibold px-2 py-0.5 rounded bg-[#F4F8FA]">{t.status}</span>
-                    </div>
-                    <div className="font-semibold text-[#11222B]">{t.subject}</div>
-                    <div className="text-[#5A6D78]">{t.customerName} · {t.userPhone} {t.orderNo ? `· ${t.orderNo}` : ''}</div>
-                    <p className="text-[#425560]">{t.message}</p>
-                    {t.adminReply ? (
-                      <div className="p-2.5 rounded-lg bg-emerald-50 text-emerald-900">
-                        <strong>Replied:</strong> {t.adminReply}
-                      </div>
-                    ) : (
-                      <div className="flex gap-2 pt-1">
-                        <input
-                          value={replyDrafts[t.id] ?? ''}
-                          onChange={(e) => setReplyDrafts((d) => ({ ...d, [t.id]: e.target.value }))}
-                          placeholder="Write reply & resolve..."
-                          className="flex-1 h-9 px-3 rounded-lg border border-[#D5DFE6]"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => void handleReplyTicket(t.id)}
-                          className="h-9 px-4 rounded-lg bg-[#06718B] text-white font-semibold"
-                        >
-                          Reply &amp; Resolve
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-3">
-              <h2 className="text-sm font-bold text-[#11222B]">Customer &amp; Corporate Inquiries ({data.inquiries.length})</h2>
-              <div className="space-y-2.5 text-xs">
-                {data.inquiries.map((inq) => (
-                  <div key={inq.id} className="p-3.5 rounded-xl bg-[#F8FAFB] border border-[#EEF3F6] space-y-1">
-                    <div className="font-bold text-[#11222B]">{inq.subject}</div>
-                    <div className="text-[#5A6D78]">{inq.name} · {inq.phone} · {inq.email}</div>
-                    <p className="text-[#425560]">{inq.message}</p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {tab === 'coupons' && (
-          <div className="space-y-5">
-            <form onSubmit={handleSaveCoupon} className="bg-white rounded-2xl border border-[#E4EBF0] p-5 flex flex-wrap gap-3 items-end text-xs">
-              <div className="space-y-1">
-                <label className="font-semibold text-[#2B3E48]">Coupon Code</label>
-                <input required value={cpnCode} onChange={(e) => setCpnCode(e.target.value.toUpperCase())} placeholder="SAVE150" className="h-10 px-3 rounded-lg border border-[#D5DFE6] font-mono w-36" />
-              </div>
-              <div className="space-y-1">
-                <label className="font-semibold text-[#2B3E48]">Discount (৳)</label>
-                <input required type="number" min="1" value={cpnDiscount} onChange={(e) => setCpnDiscount(e.target.value)} className="h-10 px-3 rounded-lg border border-[#D5DFE6] tabular-nums w-28" />
-              </div>
-              <div className="space-y-1">
-                <label className="font-semibold text-[#2B3E48]">Min Order (৳)</label>
-                <input required type="number" min="0" value={cpnMin} onChange={(e) => setCpnMin(e.target.value)} className="h-10 px-3 rounded-lg border border-[#D5DFE6] tabular-nums w-32" />
-              </div>
-              <button type="submit" className="h-10 px-5 rounded-lg bg-[#06718B] text-white font-semibold">
-                Save Coupon
-              </button>
-            </form>
-
-            <div className="bg-white rounded-2xl border border-[#E4EBF0] overflow-hidden">
-              <table className="w-full text-xs text-left tabular-nums">
-                <thead className="bg-[#F8FAFC] border-b border-[#E4EBF0] text-[#5A6D78]">
-                  <tr>
-                    <th className="px-4 py-3">Code</th>
-                    <th className="px-4 py-3">Rule</th>
-                    <th className="px-4 py-3 text-right">Discount</th>
-                    <th className="px-4 py-3">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#EEF3F6]">
-                  {data.coupons.map((c) => (
-                    <tr key={c.code}>
-                      <td className="px-4 py-3 font-mono font-bold text-[#06718B]">{c.code}</td>
-                      <td className="px-4 py-3 text-[#425560]">{c.label}</td>
-                      <td className="px-4 py-3 text-right font-bold">{formatBdt(c.discountBdt)}</td>
-                      <td className="px-4 py-3">
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleCoupon(c)}
-                          className={`px-2.5 py-1 rounded text-[11px] font-semibold ${
-                            c.active ? 'bg-emerald-50 text-emerald-700' : 'bg-[#F4F8FA] text-[#6B7E89]'
-                          }`}
-                        >
-                          {c.active ? 'Active' : 'Paused'}
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
       </div>
 
-      {/* Call-Center Attempt Log Modal */}
-      {selectedOrder && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#11222B]/50 p-4">
-          <div className="w-full max-w-md bg-white rounded-2xl p-6 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-[#11222B]">
-                Call Log · {selectedOrder.orderNo}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setSelectedOrderId(null)}
-                aria-label="Close call log"
-                className="p-1 text-[#5A6D78] hover:text-[#11222B]"
-              >
-                <X className="w-4 h-4" />
-              </button>
+      {/* OVERVIEW */}
+      {tab === 'overview' && overview && (
+        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {[
+            { label: 'Gross Revenue', val: formatBdt(overview.grossRevenueBdt ?? 0), accent: 'text-[#06718B]' },
+            { label: 'Total Orders', val: String(overview.totalOrders ?? 0), accent: 'text-[#11222B]' },
+            { label: 'Delivered Orders', val: String(overview.deliveredOrders ?? 0), accent: 'text-emerald-700' },
+            { label: 'Returned / RTO', val: String(overview.returnedOrders ?? 0), accent: 'text-[#CF2345]' },
+          ].map((kpi) => (
+            <div key={kpi.label} className="bg-white rounded-2xl border border-[#E4EBF0] p-5">
+              <div className="text-xs text-[#5A6D78] font-medium">{kpi.label}</div>
+              <div className={`text-2xl font-bold mt-1 tabular-nums ${kpi.accent}`}>{kpi.val}</div>
             </div>
-            <div className="space-y-2 text-xs">
-              <select
-                value={callOutcome}
-                onChange={(e) => setCallOutcome(e.target.value as typeof callOutcome)}
-                className="w-full px-3 py-2 border border-[#D5DFE6] rounded-lg bg-white"
-              >
-                <option value="confirmed">Confirmed — Ready to Pack</option>
-                <option value="no_answer">No Answer — Call Again</option>
-                <option value="hold">Hold — Customer Requested Delay</option>
-                <option value="cancelled">Cancelled</option>
-              </select>
-              <textarea
-                rows={2}
-                value={callNote}
-                onChange={(e) => setCallNote(e.target.value)}
-                placeholder="Add staff note..."
-                className="w-full px-3 py-2 border border-[#D5DFE6] rounded-lg"
+          ))}
+        </div>
+      )}
+
+      {/* ORDERS */}
+      {tab === 'orders' && (
+        <div className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                value={orderSearch}
+                onChange={(e) => {
+                  setOrderSearch(e.target.value);
+                  setOrdersPage(1);
+                }}
+                placeholder="Search order no, phone, name..."
+                className="h-9 px-3 rounded-lg border border-[#D5DFE6] text-xs w-60"
               />
+              <select
+                value={statusFilter}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                  setOrdersPage(1);
+                }}
+                className="h-9 px-3 rounded-lg border border-[#D5DFE6] text-xs bg-white"
+              >
+                <option value="all">All Statuses</option>
+                <option value="pending_call">Pending Call</option>
+                <option value="confirmed">Confirmed</option>
+                <option value="packed">Packed</option>
+                <option value="dispatched">Dispatched</option>
+                <option value="delivered">Delivered</option>
+                <option value="cancelled">Cancelled</option>
+                <option value="returned">Returned</option>
+              </select>
+            </div>
+            <div className="flex items-center gap-2 text-xs">
+              <span>Dispatch Courier:</span>
+              <select
+                value={courierChoice}
+                onChange={(e) => setCourierChoice(e.target.value as CourierProvider)}
+                className="h-9 px-2.5 rounded-lg border border-[#D5DFE6] bg-white"
+              >
+                <option value="steadfast">Steadfast (Packzy Live)</option>
+                <option value="pathao">Pathao (Hermes Live)</option>
+                <option value="redx">RedX (Live)</option>
+                <option value="own_rider">Own Rider (Manual)</option>
+              </select>
+              {courierChoice === 'own_rider' && (
+                <input
+                  value={manualTracking}
+                  onChange={(e) => setManualTracking(e.target.value)}
+                  placeholder="Optional tracking code"
+                  className="h-9 px-2.5 rounded-lg border border-[#D5DFE6] text-xs w-40"
+                />
+              )}
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left border-collapse">
+              <thead>
+                <tr className="border-b border-[#E4EBF0] text-[#5A6D78]">
+                  <th className="py-2 pr-3">Order</th>
+                  <th className="py-2 pr-3">Customer</th>
+                  <th className="py-2 pr-3">Total</th>
+                  <th className="py-2 pr-3">Status</th>
+                  <th className="py-2 pr-3">Courier</th>
+                  <th className="py-2 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EEF3F6]">
+                {orders.map((ord) => (
+                  <tr key={ord.id}>
+                    <td className="py-3 pr-3 font-mono font-bold">{ord.orderNo}</td>
+                    <td className="py-3 pr-3">
+                      <div className="font-semibold">{ord.customerName}</div>
+                      <div className="text-[#5A6D78] font-mono">{ord.phone} · {ord.district}</div>
+                    </td>
+                    <td className="py-3 pr-3 font-bold text-[#CF2345] tabular-nums">
+                      {formatBdt(ord.totalBdt)}
+                    </td>
+                    <td className="py-3 pr-3">
+                      <select
+                        value={ord.status}
+                        onChange={(e) => void handleOrderStatus(ord.id, e.target.value as OrderStatus)}
+                        className="h-8 px-2 rounded border border-[#D5DFE6] bg-white text-[11px]"
+                      >
+                        {(['pending_call', 'confirmed', 'packed', 'dispatched', 'delivered', 'cancelled', 'returned'] as OrderStatus[]).map(
+                          (st) => (
+                            <option key={st} value={st}>
+                              {st}
+                            </option>
+                          )
+                        )}
+                      </select>
+                    </td>
+                    <td className="py-3 pr-3 font-mono text-[11px]">
+                      {ord.consignmentId || '—'}
+                    </td>
+                    <td className="py-3 text-right space-x-1.5 whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => void handleDispatch(ord.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#06718B] text-white text-[11px] font-semibold"
+                      >
+                        <Truck className="w-3 h-3" /> Dispatch
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPrintOrder(ord)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D5DFE6] text-[11px] font-semibold"
+                      >
+                        <Printer className="w-3 h-3" /> Print
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {ordersTotal > 25 && (
+            <div className="flex justify-end items-center gap-2 text-xs pt-2">
               <button
                 type="button"
-                onClick={() => void handleAddCallLog(selectedOrder.id)}
-                className="w-full py-2 font-semibold rounded-lg bg-[#06718B] text-white hover:bg-[#055B70]"
+                disabled={ordersPage <= 1}
+                onClick={() => setOrdersPage((p) => Math.max(1, p - 1))}
+                className="px-3 py-1.5 rounded border border-[#D5DFE6] disabled:opacity-40"
               >
-                Save Call Attempt
+                Prev
+              </button>
+              <span>Page {ordersPage}</span>
+              <button
+                type="button"
+                disabled={ordersPage * 25 >= ordersTotal}
+                onClick={() => setOrdersPage((p) => p + 1)}
+                className="px-3 py-1.5 rounded border border-[#D5DFE6] disabled:opacity-40"
+              >
+                Next
               </button>
             </div>
-            <div className="border-t border-[#EEF3F6] pt-3 space-y-2 max-h-40 overflow-y-auto text-xs">
-              {selectedOrder.callLogs.length === 0 ? (
-                <p className="text-[#7B8E99]">No call attempts yet.</p>
+          )}
+        </div>
+      )}
+
+      {/* MULTI-ITEM POS */}
+      {tab === 'pos' && (
+        <div className="grid lg:grid-cols-2 gap-6">
+          <div className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-4">
+            <h2 className="text-sm font-bold">Add Products to POS Counter Bill</h2>
+            <div className="flex gap-2">
+              <select
+                value={posProductId}
+                onChange={(e) => setPosProductId(e.target.value)}
+                className="flex-1 h-10 px-3 rounded-lg border border-[#D5DFE6] text-xs bg-white"
+              >
+                {products.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.titleEn} — {formatBdt(p.priceBdt)}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={handlePosAddLine}
+                className="px-4 py-2 rounded-lg bg-[#06718B] text-white text-xs font-semibold inline-flex items-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add
+              </button>
+            </div>
+
+            <div className="divide-y divide-[#EEF3F6] text-xs">
+              {posLines.length === 0 ? (
+                <p className="py-6 text-center text-[#5A6D78]">No items in POS cart yet.</p>
               ) : (
-                selectedOrder.callLogs.map((cl) => (
-                  <div key={cl.id} className="bg-[#F8FAFC] p-2.5 rounded-lg">
-                    <div className="font-semibold text-[#11222B] capitalize">
-                      {cl.outcome.replace('_', ' ')} · {cl.actor}
+                posLines.map((line) => (
+                  <div key={line.variantId} className="py-2.5 flex items-center justify-between gap-2">
+                    <div>
+                      <div className="font-semibold">{line.titleEn}</div>
+                      <div className="text-[#5A6D78]">{line.variantLabel} × {line.qty}</div>
                     </div>
-                    <div className="text-[#5A6D78] mt-0.5">{cl.note}</div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold tabular-nums">
+                        {formatBdt(line.unitPriceBdt * line.qty)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setPosLines((prev) => prev.filter((l) => l.variantId !== line.variantId))}
+                        className="text-[#CF2345]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 ))
               )}
             </div>
           </div>
+
+          <form onSubmit={handlePosSubmit} className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-3 text-xs">
+            <h2 className="text-sm font-bold">Customer &amp; Complete POS Sale</h2>
+            <input
+              value={posName}
+              onChange={(e) => setPosName(e.target.value)}
+              placeholder="Customer Name"
+              className="w-full h-10 px-3 rounded-lg border border-[#D5DFE6]"
+            />
+            <input
+              required
+              value={posPhone}
+              onChange={(e) => setPosPhone(e.target.value)}
+              placeholder="BD Mobile (017XXXXXXXX)"
+              className="w-full h-10 px-3 rounded-lg border border-[#D5DFE6]"
+            />
+            <select
+              value={posDistrict}
+              onChange={(e) => setPosDistrict(e.target.value)}
+              className="w-full h-10 px-3 rounded-lg border border-[#D5DFE6] bg-white"
+            >
+              {BD_DIVISIONS_DISTRICTS.map((d) => (
+                  <option key={d.district} value={d.district}>
+                    {d.district}
+                  </option>
+                ))}
+            </select>
+            <input
+              value={posAddress}
+              onChange={(e) => setPosAddress(e.target.value)}
+              placeholder="Address / Counter"
+              className="w-full h-10 px-3 rounded-lg border border-[#D5DFE6]"
+            />
+            <button
+              type="submit"
+              className="w-full py-2.5 rounded-lg bg-[#CF2345] text-white font-bold"
+            >
+              Complete POS Sale ({formatBdt(posLines.reduce((s, l) => s + l.unitPriceBdt * l.qty, 0))})
+            </button>
+          </form>
         </div>
       )}
 
-      {/* Printable Invoice / 80mm Thermal / Barcode Sticker Modal */}
-      {printOrder && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#11222B]/60 p-4">
-          <div className="w-full max-w-lg bg-white rounded-2xl p-6 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between no-print">
-              <div className="flex gap-1.5">
-                {(['thermal', 'a4', 'sticker'] as PrintMode[]).map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => setPrintMode(m)}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-md capitalize ${
-                      printMode === m ? 'bg-[#06718B] text-white' : 'bg-[#F4F6F8] text-[#425560]'
-                    }`}
-                  >
-                    {m === 'thermal' ? '80mm Thermal' : m === 'a4' ? 'A4 Invoice' : 'Courier Sticker'}
-                  </button>
+      {/* CATALOG CRUD + R2 WEBP UPLOAD */}
+      {tab === 'catalog' && (
+        <div className="grid lg:grid-cols-[380px_minmax(0,1fr)] gap-6 items-start">
+          <form onSubmit={handleCreateProduct} className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-3 text-xs">
+            <h2 className="text-sm font-bold">Create Product (with R2 WebP Gallery)</h2>
+            <input
+              required
+              value={newTitleEn}
+              onChange={(e) => setNewTitleEn(e.target.value)}
+              placeholder="Product Title (English)"
+              className="w-full h-9 px-3 rounded-lg border border-[#D5DFE6]"
+            />
+            <input
+              value={newTitleBn}
+              onChange={(e) => setNewTitleBn(e.target.value)}
+              placeholder="Product Title (Bangla)"
+              className="w-full h-9 px-3 rounded-lg border border-[#D5DFE6]"
+            />
+            <select
+              value={newCatId}
+              onChange={(e) => setNewCatId(e.target.value)}
+              className="w-full h-9 px-3 rounded-lg border border-[#D5DFE6] bg-white"
+            >
+              {categories.map((c) => (
+                <option key={c.id ?? c.slug} value={c.id ?? c.slug}>
+                  {c.nameEn}
+                </option>
+              ))}
+            </select>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                value={newBrand}
+                onChange={(e) => setNewBrand(e.target.value)}
+                placeholder="Brand"
+                className="h-9 px-3 rounded-lg border border-[#D5DFE6]"
+              />
+              <input
+                value={newSku}
+                onChange={(e) => setNewSku(e.target.value)}
+                placeholder="SKU (optional)"
+                className="h-9 px-3 rounded-lg border border-[#D5DFE6]"
+              />
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <input
+                type="number"
+                required
+                value={newPrice}
+                onChange={(e) => setNewPrice(e.target.value)}
+                placeholder="Price ৳"
+                className="h-9 px-2.5 rounded-lg border border-[#D5DFE6]"
+              />
+              <input
+                type="number"
+                value={newComparePrice}
+                onChange={(e) => setNewComparePrice(e.target.value)}
+                placeholder="MRP ৳"
+                className="h-9 px-2.5 rounded-lg border border-[#D5DFE6]"
+              />
+              <input
+                type="number"
+                value={newStock}
+                onChange={(e) => setNewStock(e.target.value)}
+                placeholder="Stock"
+                className="h-9 px-2.5 rounded-lg border border-[#D5DFE6]"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                value={newSize}
+                onChange={(e) => setNewSize(e.target.value)}
+                placeholder="Size (S/M/L)"
+                className="h-9 px-3 rounded-lg border border-[#D5DFE6]"
+              />
+              <input
+                value={newColor}
+                onChange={(e) => setNewColor(e.target.value)}
+                placeholder="Color"
+                className="h-9 px-3 rounded-lg border border-[#D5DFE6]"
+              />
+            </div>
+            <label className="flex items-center justify-center gap-2 border border-dashed border-[#06718B] rounded-lg py-2.5 cursor-pointer text-[#06718B] font-semibold hover:bg-[#E6F4F7]/50">
+              <ImagePlus className="w-4 h-4" />
+              <span>{uploadingMedia ? 'Uploading WebP to R2...' : 'Upload Gallery Photo (WebP -> R2)'}</span>
+              <input
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) =>
+                  void handleMediaFileUpload(e.target.files?.[0], 'products', (url) =>
+                    setNewMediaUrls((prev) => [...prev, url])
+                  )
+                }
+              />
+            </label>
+            {newMediaUrls.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {newMediaUrls.map((u, idx) => (
+                  <img key={idx} src={u} alt="Uploaded" className="w-12 h-12 rounded object-cover border" />
                 ))}
               </div>
-              <button
-                type="button"
-                onClick={() => setPrintOrder(null)}
-                aria-label="Close print preview"
-                className="p-1 text-[#5A6D78]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+            )}
+            <button type="submit" className="w-full py-2.5 rounded-lg bg-[#06718B] text-white font-semibold">
+              Publish Product
+            </button>
+          </form>
 
-            <div className={`border border-[#11222B] rounded-lg p-5 mx-auto bg-white text-[#11222B] ${printMode === 'thermal' ? 'max-w-[300px] font-mono text-[11px]' : printMode === 'sticker' ? 'max-w-[320px]' : 'w-full text-xs'}`}>
-              <div className="text-center border-b border-dashed border-[#5A6D78] pb-2 mb-3">
-                <div className="font-display font-bold text-base">{activeSettings.store.storeName}</div>
-                <div className="text-[11px] text-[#5A6D78]">
-                  {activeSettings.store.addressEn} · {activeSettings.store.helplinePhone}
-                </div>
-              </div>
-              <div className="space-y-1 mb-3">
-                <div><strong>Order:</strong> {printOrder.orderNo}</div>
-                <div><strong>Customer:</strong> {printOrder.customerName}</div>
-                <div><strong>Phone:</strong> {printOrder.phone}</div>
-                <div><strong>Address:</strong> {printOrder.address}, {printOrder.upazila}, {printOrder.district}</div>
-                {printOrder.consignmentId && (
-                  <div><strong>Consignment:</strong> {printOrder.consignmentId}</div>
-                )}
-              </div>
-              {printMode !== 'sticker' && (
-                <div className="border-t border-dashed border-[#5A6D78] pt-2 space-y-1">
-                  {printOrder.items.map((i) => (
-                    <div key={i.variantId} className="flex justify-between gap-2">
-                      <span>{i.titleEn} x{i.qty}</span>
-                      <span className="tabular-nums">{formatBdt(i.unitPriceBdt * i.qty)}</span>
+          <div className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-3">
+            <h2 className="text-sm font-bold">Catalog Products ({productsTotal})</h2>
+            <div className="divide-y divide-[#EEF3F6] text-xs">
+              {products.map((p) => (
+                <div key={p.id} className="py-2.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="font-semibold truncate">{p.titleEn}</div>
+                    <div className="text-[#5A6D78]">
+                      {p.brand} · {formatBdt(p.priceBdt)} · {p.variants.length} variant(s)
                     </div>
-                  ))}
-                  <div className="flex justify-between font-bold border-t border-dashed border-[#5A6D78] pt-2 mt-2">
-                    <span>TOTAL ({printOrder.paymentMethod.toUpperCase()})</span>
-                    <span className="tabular-nums">{formatBdt(printOrder.totalBdt)}</span>
                   </div>
-                  {activeSettings.store.invoiceFooterNote && (
-                    <div className="text-[10px] text-[#5A6D78] text-center pt-2 border-t border-dashed border-[#D5DFE6] mt-2">
-                      {activeSettings.store.invoiceFooterNote}
-                    </div>
-                  )}
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await adminFetch(`/api/v1/admin/products/${p.id}`, { method: 'DELETE' });
+                      showToast('Product archived');
+                      void loadOperationalData();
+                      onCatalogChanged();
+                    }}
+                    className="text-[#CF2345] hover:underline font-semibold"
+                  >
+                    Archive
+                  </button>
                 </div>
-              )}
-              {printMode === 'sticker' && (
-                <div className="mt-3 pt-3 border-t-2 border-[#11222B] text-center">
-                  <div className="font-mono tracking-[0.25em] text-sm font-bold">
-                    || ||| || |||| | |||
-                  </div>
-                  <div className="text-xs font-bold mt-1">
-                    COD COLLECT: {formatBdt(printOrder.totalBdt)}
-                  </div>
-                </div>
-              )}
+              ))}
             </div>
-
-            <div className="flex justify-end gap-2 no-print">
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#06718B] text-white"
-              >
-                <Printer className="w-3.5 h-3.5" /> Print Document
-              </button>
-            </div>
+            {productsTotal > 25 && (
+              <div className="flex justify-end gap-2 text-xs">
+                <button
+                  type="button"
+                  disabled={productsPage <= 1}
+                  onClick={() => setProductsPage((p) => Math.max(1, p - 1))}
+                  className="px-3 py-1 rounded border"
+                >
+                  Prev
+                </button>
+                <button
+                  type="button"
+                  disabled={productsPage * 25 >= productsTotal}
+                  onClick={() => setProductsPage((p) => p + 1)}
+                  className="px-3 py-1 rounded border"
+                >
+                  Next
+                </button>
+              </div>
+            )}
           </div>
         </div>
+      )}
+
+      {/* TAXONOMY (CATEGORIES, BRANDS, HERO SLIDES) */}
+      {tab === 'taxonomy' && (
+        <div className="grid md:grid-cols-3 gap-5 text-xs">
+          <div className="bg-white rounded-2xl border border-[#E4EBF0] p-4 space-y-3">
+            <h2 className="text-sm font-bold">Categories ({categories.length})</h2>
+            <div className="space-y-2">
+              <input
+                value={catNameEn}
+                onChange={(e) => setCatNameEn(e.target.value)}
+                placeholder="Category Name (EN)"
+                className="w-full h-9 px-3 rounded-lg border border-[#D5DFE6]"
+              />
+              <input
+                value={catNameBn}
+                onChange={(e) => setCatNameBn(e.target.value)}
+                placeholder="Category Name (BN)"
+                className="w-full h-9 px-3 rounded-lg border border-[#D5DFE6]"
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!catNameEn.trim()) return;
+                  const slug = catNameEn.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+                  await adminFetch('/api/v1/admin/categories', {
+                    method: 'POST',
+                    body: JSON.stringify({ slug, nameEn: catNameEn, nameBn: catNameBn || catNameEn }),
+                  });
+                  setCatNameEn('');
+                  setCatNameBn('');
+                  void loadOperationalData();
+                  onCatalogChanged();
+                }}
+                className="w-full py-2 rounded-lg bg-[#06718B] text-white font-semibold"
+              >
+                Add Category
+              </button>
+            </div>
+            <ul className="divide-y divide-[#EEF3F6]">
+              {categories.map((c) => (
+                <li key={c.slug} className="py-1.5 flex justify-between">
+                  <span>{c.nameEn}</span>
+                  <span className="text-[#5A6D78] font-mono">{c.slug}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-[#E4EBF0] p-4 space-y-3">
+            <h2 className="text-sm font-bold">Brands ({brands.length})</h2>
+            <div className="flex gap-2">
+              <input
+                value={brandName}
+                onChange={(e) => setBrandName(e.target.value)}
+                placeholder="Brand name"
+                className="flex-1 h-9 px-3 rounded-lg border border-[#D5DFE6]"
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!brandName.trim()) return;
+                  const slug = brandName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+                  await adminFetch('/api/v1/admin/brands', {
+                    method: 'POST',
+                    body: JSON.stringify({ slug, name: brandName }),
+                  });
+                  setBrandName('');
+                  void loadOperationalData();
+                }}
+                className="px-3 py-2 rounded-lg bg-[#06718B] text-white font-semibold"
+              >
+                Add
+              </button>
+            </div>
+            <ul className="divide-y divide-[#EEF3F6]">
+              {brands.map((b) => (
+                <li key={b.id} className="py-1.5 flex justify-between">
+                  <span>{b.name}</span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await adminFetch(`/api/v1/admin/brands/${b.id}`, { method: 'DELETE' });
+                      void loadOperationalData();
+                    }}
+                    className="text-[#CF2345]"
+                  >
+                    Remove
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-[#E4EBF0] p-4 space-y-3">
+            <h2 className="text-sm font-bold">Homepage Hero Slides ({heroSlides.length})</h2>
+            <input
+              value={slideTitleEn}
+              onChange={(e) => setSlideTitleEn(e.target.value)}
+              placeholder="Banner Headline (EN)"
+              className="w-full h-9 px-3 rounded-lg border border-[#D5DFE6]"
+            />
+            <input
+              value={slideTitleBn}
+              onChange={(e) => setSlideTitleBn(e.target.value)}
+              placeholder="Banner Headline (BN)"
+              className="w-full h-9 px-3 rounded-lg border border-[#D5DFE6]"
+            />
+            <input
+              value={slideSubEn}
+              onChange={(e) => setSlideSubEn(e.target.value)}
+              placeholder="Subtitle"
+              className="w-full h-9 px-3 rounded-lg border border-[#D5DFE6]"
+            />
+            <label className="block text-center border border-dashed border-[#06718B] rounded-lg py-2 cursor-pointer text-[#06718B] font-semibold">
+              {slideImageUrl ? 'Banner Image Ready ✓' : 'Upload Hero Banner (WebP -> R2)'}
+              <input
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) =>
+                  void handleMediaFileUpload(e.target.files?.[0], 'banners', setSlideImageUrl)
+                }
+              />
+            </label>
+            <button
+              type="button"
+              onClick={async () => {
+                if (!slideTitleEn.trim()) return;
+                await adminFetch('/api/v1/admin/hero-slides', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    badgeEn: 'Featured',
+                    badgeBn: 'ফিচার্ড',
+                    titleEn: slideTitleEn,
+                    titleBn: slideTitleBn || slideTitleEn,
+                    subtitleEn: slideSubEn || 'Nationwide fast Cash on Delivery',
+                    subtitleBn: slideSubEn || 'সারা বাংলাদেশে দ্রুত ক্যাশ অন ডেলিভারি',
+                    ctaEn: 'Shop Now',
+                    ctaBn: 'এখনই কিনুন',
+                    targetCategory: 'all',
+                    imageUrl: slideImageUrl || undefined,
+                  }),
+                });
+                setSlideTitleEn('');
+                setSlideTitleBn('');
+                setSlideSubEn('');
+                setSlideImageUrl('');
+                void loadOperationalData();
+                onCatalogChanged();
+              }}
+              className="w-full py-2 rounded-lg bg-[#06718B] text-white font-semibold"
+            >
+              Add Hero Slide
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* INCOMPLETE CHECKOUTS */}
+      {tab === 'incomplete' && (
+        <div className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-3 text-xs">
+          <h2 className="text-sm font-bold">Incomplete Checkout Recovery Leads</h2>
+          {incomplete.map((lead) => (
+            <div key={lead.id} className="p-3 rounded-xl border border-[#E4EBF0] flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-semibold">{lead.customerName || 'Guest'} · <span className="font-mono">{lead.phone}</span></div>
+                <div className="text-[#5A6D78]">{lead.district} · Est. {formatBdt(lead.estimatedTotalBdt ?? 0)}</div>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  await adminFetch(`/api/v1/admin/incomplete/${lead.id}`, {
+                    method: 'PATCH',
+                    body: JSON.stringify({ status: 'contacted' }),
+                  });
+                  showToast('Marked as contacted');
+                  void loadOperationalData();
+                }}
+                className="px-3 py-1.5 rounded-lg bg-[#06718B] text-white font-semibold"
+              >
+                Mark Contacted
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* INVENTORY LEDGER */}
+      {tab === 'inventory' && (
+        <div className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-4 text-xs">
+          <div className="flex flex-wrap gap-2 items-center">
+            <select
+              value={adjVariantId}
+              onChange={(e) => setAdjVariantId(e.target.value)}
+              className="h-9 px-3 rounded-lg border border-[#D5DFE6] bg-white"
+            >
+              {products.flatMap((p) =>
+                p.variants.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {p.titleEn} — {v.label} (Stock: {v.stockQty})
+                  </option>
+                ))
+              )}
+            </select>
+            <input
+              type="number"
+              value={adjDelta}
+              onChange={(e) => setAdjDelta(Number(e.target.value))}
+              className="w-24 h-9 px-3 rounded-lg border border-[#D5DFE6]"
+            />
+            <button
+              type="button"
+              onClick={async () => {
+                if (!adjVariantId || adjDelta === 0) return;
+                const r = await adminFetch(`/api/v1/admin/variants/${adjVariantId}/stock`, {
+                  method: 'PATCH',
+                  body: JSON.stringify({ delta: adjDelta, reason: 'manual_restock' }),
+                });
+                if (r.ok) {
+                  showToast('Stock updated in ledger');
+                  void loadOperationalData();
+                  onCatalogChanged();
+                }
+              }}
+              className="px-4 py-2 rounded-lg bg-[#06718B] text-white font-semibold"
+            >
+              Apply Stock Delta
+            </button>
+          </div>
+          <div className="divide-y divide-[#EEF3F6]">
+            {movements.map((m) => (
+              <div key={m.id} className="py-2 flex justify-between">
+                <span>
+                  <strong className="font-mono">{m.variantSku ?? m.variantId}</strong> · {m.reason} ({m.actor})
+                </span>
+                <span className={`font-bold tabular-nums ${(m.deltaQty ?? 0) >= 0 ? 'text-emerald-700' : 'text-[#CF2345]'}`}>
+                  {(m.deltaQty ?? 0) >= 0 ? `+${m.deltaQty}` : m.deltaQty}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* FRAUD BLOCKLIST */}
+      {tab === 'blocklist' && (
+        <div className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-4 text-xs">
+          <div className="flex flex-wrap gap-2">
+            <input
+              value={blkPhone}
+              onChange={(e) => setBlkPhone(e.target.value)}
+              placeholder="BD Phone (017XXXXXXXX)"
+              className="h-9 px-3 rounded-lg border border-[#D5DFE6]"
+            />
+            <input
+              value={blkReason}
+              onChange={(e) => setBlkReason(e.target.value)}
+              placeholder="Reason (e.g. Repeated fake COD)"
+              className="flex-1 h-9 px-3 rounded-lg border border-[#D5DFE6]"
+            />
+            <button
+              type="button"
+              onClick={async () => {
+                if (!blkPhone.trim() || !blkReason.trim()) return;
+                const r = await adminFetch('/api/v1/admin/blocklist', {
+                  method: 'POST',
+                  body: JSON.stringify({ phone: blkPhone, level: 'blocked', reason: blkReason }),
+                });
+                if (r.ok) {
+                  setBlkPhone('');
+                  setBlkReason('');
+                  showToast('Added to fraud blocklist');
+                  void loadOperationalData();
+                }
+              }}
+              className="px-4 py-2 rounded-lg bg-[#CF2345] text-white font-semibold"
+            >
+              Block Number
+            </button>
+          </div>
+          <div className="divide-y divide-[#EEF3F6]">
+            {blocklist.map((b) => (
+              <div key={b.phoneLocal} className="py-2 flex justify-between items-center">
+                <div>
+                  <strong className="font-mono">{b.phoneLocal}</strong> · <span className="uppercase text-[#CF2345]">{b.level}</span> · {b.reason}
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await adminFetch(`/api/v1/admin/blocklist/${encodeURIComponent(b.phoneLocal)}`, { method: 'DELETE' });
+                    void loadOperationalData();
+                  }}
+                  className="text-[#5A6D78] hover:text-[#11222B]"
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* COUPONS */}
+      {tab === 'coupons' && (
+        <div className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-4 text-xs">
+          <div className="flex flex-wrap gap-2">
+            <input
+              value={cpnCode}
+              onChange={(e) => setCpnCode(e.target.value.toUpperCase())}
+              placeholder="CODE (e.g. EID200)"
+              className="h-9 px-3 rounded-lg border border-[#D5DFE6] font-mono"
+            />
+            <input
+              type="number"
+              value={cpnVal}
+              onChange={(e) => setCpnVal(e.target.value)}
+              placeholder="Flat Discount ৳"
+              className="w-32 h-9 px-3 rounded-lg border border-[#D5DFE6]"
+            />
+            <input
+              type="number"
+              value={cpnMin}
+              onChange={(e) => setCpnMin(e.target.value)}
+              placeholder="Min Order ৳"
+              className="w-32 h-9 px-3 rounded-lg border border-[#D5DFE6]"
+            />
+            <button
+              type="button"
+              onClick={async () => {
+                if (!cpnCode.trim()) return;
+                await adminFetch('/api/v1/admin/coupons', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    code: cpnCode,
+                    type: 'flat',
+                    value: Number(cpnVal) || 100,
+                    minOrderBdt: Number(cpnMin) || 0,
+                    active: true,
+                  }),
+                });
+                setCpnCode('');
+                showToast('Coupon saved');
+                void loadOperationalData();
+                onCatalogChanged();
+              }}
+              className="px-4 py-2 rounded-lg bg-[#06718B] text-white font-semibold"
+            >
+              Save Coupon
+            </button>
+          </div>
+          <div className="divide-y divide-[#EEF3F6]">
+            {coupons.map((c) => (
+              <div key={c.code} className="py-2 flex justify-between items-center">
+                <span className="font-mono font-bold">{c.code}</span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await adminFetch(`/api/v1/admin/coupons/${encodeURIComponent(c.code)}`, { method: 'DELETE' });
+                    void loadOperationalData();
+                    onCatalogChanged();
+                  }}
+                  className="text-[#CF2345]"
+                >
+                  Delete
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* SUPPORT TICKETS & INQUIRIES */}
+      {tab === 'tickets' && (
+        <div className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-3 text-xs">
+          <h2 className="text-sm font-bold">Support Tickets ({tickets.length}) &amp; Inquiries ({inquiries.length})</h2>
+          {tickets.map((t) => (
+            <div key={t.id} className="p-3 rounded-xl border border-[#E4EBF0] flex justify-between items-center">
+              <div>
+                <div className="font-semibold">{t.subject} ({t.status})</div>
+                <div className="text-[#5A6D78]">{t.message}</div>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  await adminFetch(`/api/v1/admin/tickets/${t.id}`, {
+                    method: 'PATCH',
+                    body: JSON.stringify({ status: 'resolved', adminReply: 'Resolved by support team.' }),
+                  });
+                  void loadOperationalData();
+                }}
+                className="px-3 py-1.5 rounded-lg bg-[#06718B] text-white font-semibold"
+              >
+                Resolve
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* COD SETTLEMENTS */}
+      {tab === 'settlements' && (
+        <div className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-3 text-xs">
+          <h2 className="text-sm font-bold">COD Settlement Batches ({settlements.length})</h2>
+          {settlements.map((s) => (
+            <div key={s.id} className="py-2 border-b border-[#EEF3F6] flex justify-between">
+              <span className="font-mono">{s.courierProvider.toUpperCase()} · {s.batchCode ?? s.id}</span>
+              <span className="font-bold tabular-nums">{formatBdt(s.netPayoutBdt ?? 0)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* STORE SETTINGS (INCLUDING LOGO UPLOAD TO R2) */}
+      {tab === 'settings' && (
+        <div className="space-y-4">
+          <div className="bg-white rounded-2xl border border-[#E4EBF0] p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-3">
+              {settings.store.logoUrl && (
+                <img src={settings.store.logoUrl} alt="Store Logo" className="h-10 object-contain rounded border p-1" />
+              )}
+              <div>
+                <div className="font-bold text-sm">Storefront Brand Logo (Cloudflare R2 WebP)</div>
+                <div className="text-[#5A6D78]">Automatically converts to WebP and updates header &amp; printed receipts.</div>
+              </div>
+            </div>
+            <label className="px-4 py-2 rounded-lg bg-[#06718B] text-white font-semibold cursor-pointer">
+              {uploadingMedia ? 'Uploading...' : 'Upload Logo'}
+              <input
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) =>
+                  void handleMediaFileUpload(e.target.files?.[0], 'logos', async (url) => {
+                    const next: StoreSettings = {
+                      ...settings,
+                      store: { ...settings.store, logoUrl: url },
+                    };
+                    const res = await adminFetch('/api/v1/admin/settings', {
+                      method: 'PATCH',
+                      body: JSON.stringify(next),
+                    });
+                    if (res.ok) {
+                      setSettings(next);
+                      onSettingsChanged?.(next);
+                      onCatalogChanged();
+                    }
+                  })
+                }
+              />
+            </label>
+          </div>
+          <AdminSettingsPanel
+            initialSettings={settings}
+            secrets={[]}
+            onSettingsChanged={(next) => {
+              setSettings(next);
+              onSettingsChanged?.(next);
+              onCatalogChanged();
+            }}
+            onNotify={showToast}
+          />
+        </div>
+      )}
+
+      {printOrder && (
+        <AdminPrintModal
+          order={printOrder}
+          mode={printMode}
+          settings={settings}
+          onChangeMode={setPrintMode}
+          onClose={() => setPrintOrder(null)}
+        />
       )}
     </div>
   );

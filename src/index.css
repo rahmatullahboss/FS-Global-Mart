@@ -32,11 +32,51 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Print-safe thermal (80mm) & A4 invoice styles */
+@page {
+  margin: 6mm;
+}
+
 @media print {
   .no-print {
     display: none !important;
   }
+
+  html,
   body {
     background: #ffffff !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  body.print-receipt-mode * {
+    visibility: hidden !important;
+  }
+
+  body.print-receipt-mode .print-receipt-root,
+  body.print-receipt-mode .print-receipt-root * {
+    visibility: visible !important;
+  }
+
+  body.print-receipt-mode .print-receipt-root {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 auto !important;
+    padding: 4mm !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+    border: none !important;
+    overflow: visible !important;
+  }
+
+  body.print-thermal-80mm .print-receipt-root {
+    width: 78mm !important;
+    max-width: 78mm !important;
+    font-size: 11px !important;
   }
 }

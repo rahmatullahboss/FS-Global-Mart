@@ -95,6 +95,15 @@ test('Order pricing applies combo discount, coupon rule, prepaid incentive, and 
     zone: 'outside_dhaka',
     paymentMethod: 'bkash',
     couponCode: 'EID250',
+    dynamicCoupons: [
+      {
+        code: 'EID250',
+        discountBdt: 250,
+        minSubtotalBdt: 1500,
+        label: 'Eid ৳250 Off',
+        active: true,
+      },
+    ],
   });
 
   assert.equal(pricing.subtotalBdt, 2900);
@@ -173,6 +182,7 @@ test('COD risk engine enforces partial advance for high-risk and blocked numbers
     pastDeliveredCount: 0,
     pastReturnedCount: 4,
     orderTotalBdt: 1200,
+    blocklistEntry: { level: 'blocked', reason: 'Repeated fake COD refusals' },
   });
   assert.equal(blocked.level, 'blocked');
   assert.equal(blocked.requirePartialAdvance, true);

@@ -1,76 +1,43 @@
-# 02. System Architecture — Cloudflare Edge + Singapore VPS Hybrid
+# 02 — System Architecture (Phase 1 Production)
 
-## 1. High-Level Topology
+## High-Level Topology
+FS Global Mart (`@FSG`) runs as a decoupled, API-first TypeScript platform designed for 20,000+ SKUs, 100,000+ variants, high-concurrency Bangladesh COD checkout, and future Android/iOS mobile clients.
 
-```
- [BD / Global Users & Mobile Apps]
-               │
-               ▼
-   ┌───────────────────────────┐
-   │  Cloudflare Edge (Dhaka)  │  ← Turnstile + WAF + Zaraz + Edge Cache (SWR)
-   └─────────────┬─────────────┘
-                 │
-    ┌────────────┴────────────┐
-    ▼                         ▼
-┌───────────────────┐   ┌───────────────────┐
-│ apps/web          │   │ apps/admin        │
-│ Astro Hybrid SSR  │   │ Vite + React 19   │
-│ + React Islands   │   │ Static Assets     │
-└─────────┬─────────┘   └─────────┬─────────┘
-          │ Service Binding       │ Service Binding / HTTPS
-          │ (BACKEND_API, 0-hop)  │
-          ▼                       ▼
-┌───────────────────────────────────────────┐
-│ apps/api — Hono + Zod-OpenAPI             │
-│ Cloudflare Worker (Placement: Singapore)  │
-│  • Native Rate Limiter: RL_STRICT / STD   │
-│  • Dual Auth: HttpOnly Cookie + Bearer    │
-│  • Queue Producers & Workflow Triggers    │
-└───┬──────────┬──────────┬──────────┬──────┘
-    │          │          │          │
-    ▼          ▼          ▼          ▼
-┌────────┐ ┌────────┐ ┌────────┐ ┌────────────────────┐
-│R2_MEDIA│ │R2_PRIV │ │KV_CACHE│ │CF Queues/Workflows │
-│(CDN)   │ │(Backup │ │(Fraud/ │ │• meili-sync        │
-│WebP/   │ │Invoice │ │ Geo/   │ │• meta-capi         │
-│AVIF    │ │CSV Err)│ │ Flags) │ │• notify-sms-wa     │
-└────────┘ └────────┘ └────────┘ │• csv-import-chunk  │
-                                 │• domain-events     │
-                                 └────────────────────┘
-    │                     │
-    │ Hyperdrive          │ HTTP VPC Service
-    │ + TCP VPC Service   │
-    ▼                     ▼
-╔═══════════════════════════════════════════╗
-║  Singapore VPS (Zero Public DB/Search)    ║
-║  UFW: allow 22 (SSH key only) / deny 5432 ║
-║  and 7700 publicly                        ║
-║                                           ║
-║  cloudflared 2026.12.2 (HA x2)            ║
-║    ├──► PostgreSQL 19.0 (PG18+, TLS 1.3)  ║
-║    └──► Meilisearch v1.60.2 (RAM capped)  ║
-╚═══════════════════════════════════════════╝
+```text
+[Browser / Mobile Client]
+        │
+        ▼
+[Cloudflare Edge: CDN Cache + Turnstile + R2 Media CDN]
+        │ (Cloudflare Tunnel / HTTPS)
+        ▼
+[Express REST API (/api/v1) + Vite SPA (server.ts -> server/app.ts)]
+   ├── Middleware: Helmet, CORS, PG Rate Limiter, SHA-256 Session Auth, RBAC, Cache-Control/ETag
+   ├── Services:
+   │     ├── catalog.ts      -> PostgreSQL (Drizzle ORM)
+   │     ├── orders.ts       -> Atomic FOR UPDATE checkout, idempotency, auto-restock
+   │     ├── meilisearch.ts  -> Meilisearch v1.60 + domain_events_outbox sync + PG fallback
+   │     ├── couriers.ts     -> Live Steadfast Packzy, Pathao Hermes OAuth2, RedX, Own Rider
+   │     ├── media.ts        -> Magic-byte check + Sharp WebP (detail/card/thumb) -> Cloudflare R2
+   │     ├── risk.ts         -> DB-backed fraud_blocklist + historical return/cancel scoring
+   │     └── sms.ts          -> Live BulkSMSBD / SSL Wireless HTTP adapters
+   ├── PostgreSQL 19.0 (30 normalized tables, composite B-Tree + GIN indexes)
+   └── Meilisearch v1.60 (faceted instant search + Banglish synonym dictionary)
 ```
 
-## 2. Cloudflare 2026 Binding Matrix (`apps/api/wrangler.jsonc`)
+## Modular Backend Structure
+The legacy 1,723-line `server.ts` monolith and `data/store-snapshot.json` file persistence have been completely removed.
 
-| Binding | Type | Purpose |
-| --- | --- | --- |
-| `HYPERDRIVE` | Hyperdrive (`pg@8.23.1`) | Pooled TCP proxy over Private VPC Service to TLS 1.3 PostgreSQL 19.0 (PG18+ compatible). Fresh `pg.Client` per request. |
-| `MEILI_VPC` | Workers VPC HTTP Service | Private zero-egress tunnel access to Meilisearch on VPS port `7700`. |
-| `R2_MEDIA_PUBLIC` | R2 Bucket | Public custom CDN domain serving pre-generated `thumb` (240w), `card` (600w), `full` (1200w) WebP/AVIF. |
-| `R2_PRIVATE` | R2 Bucket | Never public. Stores PDF invoices, CSV import reports, encrypted `pg_dump` backups. |
-| `KV_RISK_CACHE` | KV Namespace | Caches multi-courier fraud scores (TTL 6h), site feature flags, BD geo lookups. |
-| `RL_STRICT` | Native Rate Limiter | OTP send, login, checkout submission (e.g., 5 req / 60s per IP + phone hash). |
-| `RL_STANDARD` | Native Rate Limiter | Public catalog, tracking, search endpoints (120 req / 60s per IP). |
-| `DOMAIN_EVENTS_Q` | Cloudflare Queue | Async fan-out for `order.created`, `order.confirmed`, `order.delivered`, `order.returned`, `product.updated`. |
-| `IMPORT_WORKFLOW` | Cloudflare Workflow | Durable chunked CSV import processing with checkpoint retry under 128MB RAM ceiling. |
-| `BACKEND_API` | Service Binding (on `apps/web`) | Zero-hop internal Worker-to-Worker RPC for batched storefront hydration. |
+- `server.ts` — Thin production entrypoint (runs Drizzle migrations on boot, mounts `createApp()`, serves Vite dev middleware or built `dist/` SPA, starts background `domain_events_outbox` Meilisearch sync loop, handles `SIGINT`/`SIGTERM` graceful shutdown).
+- `server/app.ts` — Express application factory (`helmet`, `cors`, JSON/URL-encoded parsers, `/api/v1/health`, root `/sitemap.xml` & `/robots.txt`, versioned `/api/v1/*` routers, JSON 404 & global error handler).
+- `server/config/env.ts` — Strict Zod validation for all runtime environment variables.
+- `server/db/` — `schema.ts` (30 Drizzle tables), `client.ts` (`pg.Pool` + `withTransaction`), `migrate.ts`, `seed-db.ts`, `seed-cli.ts`.
+- `server/middleware/` — `auth.ts`, `rateLimit.ts`, `cache.ts`, `validate.ts`, `errorHandler.ts`.
+- `server/routes/` — `catalog.ts`, `checkout.ts`, `account.ts`, `webhooks.ts`, `admin.ts`.
+- `server/services/` — `catalog.ts`, `orders.ts`, `meilisearch.ts`, `couriers.ts`, `media.ts`, `risk.ts`, `sms.ts`.
+- `server/scripts/` — `reindex-meilisearch.ts` (`npm run search:reindex`), `seed-admin.ts` (`npm run admin:seed`).
 
-## 3. Placement & Driver Rules
-- `apps/web` executes at global edge PoPs closest to Bangladesh users (Dhaka / Kolkata / Singapore).
-- `apps/api` pins `placement: { mode: "smart", hint: "aws:ap-southeast-1" }` (Singapore region) to keep Worker-to-Hyperdrive-to-Postgres roundtrips at `1–3ms`.
-- **Hyperdrive Driver Safety:** `compatibility_date >= "2026-08-04"`, `compatibility_flags: ["nodejs_compat"]`. Every request creates a scoped `pg.Client({ connectionString: env.HYPERDRIVE.connectionString })` inside `try/finally` closing with `ctx.waitUntil(client.end())`—never a module-global pool.
-
-## 4. Event-Driven Extensibility
-Domain events are emitted to `DOMAIN_EVENTS_Q` after transaction commit using a transactional outbox table (`domain_events_outbox`), guaranteeing at-least-once delivery for future **Loyalty Points**, **Affiliate Payouts**, **ERP/Tally Sync**, and **Meta CAPI** without mutating core checkout code.
+## Brand & Frontend Preservation
+- React 19 + Vite 8 + Tailwind CSS v4 SPA preserving the Ocean-Teal (`#06718B`) / Crimson (`#CF2345`) bilingual (`EN`/`BN`) storefront design.
+- Dynamic SEO metadata & JSON-LD `Product` structured data (`src/lib/seo.ts`).
+- Slide-over `CartDrawer` (`src/components/CartDrawer.tsx`) with live stock-capped quantities and combo tier savings.
+- Real ISO/IEC 15417 Code 128B scannable SVG barcodes (`src/components/BarcodeSvg.tsx`) and 80mm thermal / A4 / courier sticker printing (`src/components/AdminPrintModal.tsx`).

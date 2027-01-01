@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { AccountPage } from './components/AccountPage';
 import { AdminCommandCenter } from './components/AdminCommandCenter';
+import { CartDrawer } from './components/CartDrawer';
 import { CartPage } from './components/CartPage';
 import { CategoriesPage } from './components/CategoriesPage';
 import { CheckoutPage } from './components/CheckoutPage';
@@ -44,7 +45,8 @@ import {
   savePersistedCart,
 } from './lib/clientStore';
 import { useAppRouter } from './lib/router';
-import { formatBdt, searchProductsBanglish } from './shared/bd';
+import { applySeoMeta } from './lib/seo';
+import { computeComboDiscountForQty, formatBdt } from './shared/bd';
 import { DEFAULT_STORE_SETTINGS } from './shared/settings';
 import type {
   ApiEnvelope,
@@ -61,14 +63,17 @@ import type {
 } from './shared/types';
 
 interface BootstrapPayload {
-  heroBannerUrl: string;
+  heroBannerUrl?: string;
   heroSlides: HeroSlide[];
   videoReels: VideoReel[];
   categories: CategoryItem[];
-  products: Product[];
+  products?: Product[];
+  featured?: Product[];
+  trending?: Product[];
+  flashSale?: Product[];
   coupons: CouponItem[];
   settings?: StoreSettings;
-  featuredFunnelSlug: string;
+  featuredFunnelSlug?: string;
 }
 
 function CategoryIcon({ iconKey }: { iconKey: CategoryItem['iconKey'] }) {
@@ -116,8 +121,10 @@ export default function App() {
   const [user, setUser] = useState<UserAccount | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchMatches, setSearchMatches] = useState<Product[]>([]);
   const [searchFocused, setSearchFocused] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [cartDrawerOpen, setCartDrawerOpen] = useState(false);
 
   // Image search modal
   const [imageSearchOpen, setImageSearchOpen] = useState(false);
@@ -130,19 +137,28 @@ export default function App() {
 
   const loadBootstrap = useCallback(async () => {
     try {
-      const res = await fetch('/api/v1/storefront/bootstrap');
-      const json = (await res.json()) as ApiEnvelope<BootstrapPayload>;
-      if (!json.success || !json.data) {
+      const res = await fetch('/api/v1/storefront/bootstrap', { credentials: 'include' });
+      const json = (await res.json()) as ApiEnvelope<BootstrapPayload> | BootstrapPayload;
+      const payload =
+        'data' in json && json.data ? json.data : (json as BootstrapPayload);
+      if (!payload || !Array.isArray(payload.categories)) {
         setLoadError('Failed to load storefront catalog.');
         return;
       }
-      setSlides(json.data.heroSlides ?? []);
-      setVideoReels(json.data.videoReels ?? []);
-      setCategories(json.data.categories ?? []);
-      setProducts(json.data.products ?? []);
-      setCoupons(json.data.coupons ?? []);
-      if (json.data.settings) {
-        setSettings(json.data.settings);
+      setSlides(payload.heroSlides ?? []);
+      setVideoReels(payload.videoReels ?? []);
+      setCategories(payload.categories ?? []);
+      // Combine lightweight curated slices (featured, trending, flashSale) without dumping all SKUs
+      const curatedMap = new Map<string, Product>();
+      for (const list of [payload.products, payload.featured, payload.trending, payload.flashSale]) {
+        for (const p of list ?? []) {
+          curatedMap.set(p.id, p);
+        }
+      }
+      setProducts(Array.from(curatedMap.values()));
+      setCoupons(payload.coupons ?? []);
+      if (payload.settings) {
+        setSettings(payload.settings);
       }
       setLoadError(null);
     } catch {
@@ -180,25 +196,45 @@ export default function App() {
   }, [cartItems]);
 
   useEffect(() => {
-    if (settings.policies.metaTitle) {
-      document.title = settings.policies.metaTitle;
+    if (route.name !== 'product') {
+      applySeoMeta({
+        title: settings.policies.metaTitle || `${settings.store.storeName} — Online Shopping Bangladesh`,
+        description:
+          settings.policies.metaDescription ||
+          'Authentic products with fast Cash on Delivery across all 64 districts of Bangladesh.',
+        canonicalPath: window.location.pathname,
+        imageUrl: settings.store.logoUrl || undefined,
+      });
     }
-  }, [settings.policies.metaTitle]);
+  }, [route.name, settings.policies.metaTitle, settings.policies.metaDescription, settings.store.storeName, settings.store.logoUrl]);
 
+  // Server-side instant search with debouncing & AbortController (Meilisearch + PG fallback)
   useEffect(() => {
-    const handleOutside = (e: MouseEvent) => {
-      if (searchWrapRef.current && !searchWrapRef.current.contains(e.target as Node)) {
-        setSearchFocused(false);
+    const q = searchQuery.trim();
+    if (q.length < 2) {
+      setSearchMatches([]);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/v1/search?q=${encodeURIComponent(q)}&limit=8`, {
+          signal: controller.signal,
+        });
+        const json = await res.json();
+        const items = json?.data?.items ?? json?.items ?? (Array.isArray(json?.data) ? json.data : []);
+        if (Array.isArray(items)) setSearchMatches(items);
+      } catch (err) {
+        if ((err as { name?: string })?.name !== 'AbortError') {
+          setSearchMatches([]);
+        }
       }
+    }, 200);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
     };
-    document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
-  }, []);
-
-  const searchMatches = useMemo(
-    () => searchProductsBanglish(products, searchQuery),
-    [products, searchQuery]
-  );
+  }, [searchQuery]);
 
   const totalCartCount = cartItems.reduce((sum, i) => sum + i.qty, 0);
 
@@ -226,25 +262,64 @@ export default function App() {
       if (idx >= 0) {
         const next = [...prev];
         const existing = next[idx]!;
+        const cap = incoming.maxStockQty ?? existing.maxStockQty ?? 99;
+        const nextQty = Math.min(cap, existing.qty + incoming.qty);
+        const tiers = incoming.comboTiers ?? existing.comboTiers;
         next[idx] = {
           ...existing,
-          qty: existing.qty + incoming.qty,
+          qty: nextQty,
+          maxStockQty: cap,
+          comboTiers: tiers,
           selected: true,
-          comboDiscountBdt: (existing.comboDiscountBdt ?? 0) + (incoming.comboDiscountBdt ?? 0),
+          comboDiscountBdt: tiers
+            ? computeComboDiscountForQty(tiers, nextQty).comboDiscountBdt
+            : (existing.comboDiscountBdt ?? 0) + (incoming.comboDiscountBdt ?? 0),
         };
         return next;
       }
-      return [...prev, { ...incoming, selected: true }];
+      const cap = incoming.maxStockQty ?? 99;
+      const safeQty = Math.min(cap, Math.max(1, incoming.qty));
+      const comboDiscountBdt = incoming.comboTiers
+        ? computeComboDiscountForQty(incoming.comboTiers, safeQty).comboDiscountBdt
+        : incoming.comboDiscountBdt ?? 0;
+      return [...prev, { ...incoming, qty: safeQty, maxStockQty: cap, comboDiscountBdt, selected: true }];
     });
-    if (goToCheckout) navigate('/checkout');
+    if (goToCheckout) {
+      setCartDrawerOpen(false);
+      navigate('/checkout');
+    } else {
+      setCartDrawerOpen(true);
+    }
   };
 
   const handleUpdateQty = (variantId: string, delta: number) => {
     setCartItems((prev) =>
       prev
-        .map((item) =>
-          item.variantId === variantId ? { ...item, qty: Math.max(0, item.qty + delta) } : item
-        )
+        .map((item) => {
+          if (item.variantId !== variantId) return item;
+          const cap = item.maxStockQty ?? 99;
+          const nextQty = Math.min(cap, Math.max(0, item.qty + delta));
+          const comboDiscountBdt = item.comboTiers
+            ? computeComboDiscountForQty(item.comboTiers, nextQty).comboDiscountBdt
+            : item.comboDiscountBdt;
+          return { ...item, qty: nextQty, comboDiscountBdt };
+        })
+        .filter((i) => i.qty > 0)
+    );
+  };
+
+  const handleSetQtyAbsolute = (variantId: string, nextQty: number) => {
+    setCartItems((prev) =>
+      prev
+        .map((item) => {
+          if (item.variantId !== variantId) return item;
+          const cap = item.maxStockQty ?? 99;
+          const clamped = Math.min(cap, Math.max(0, nextQty));
+          const comboDiscountBdt = item.comboTiers
+            ? computeComboDiscountForQty(item.comboTiers, clamped).comboDiscountBdt
+            : item.comboDiscountBdt;
+          return { ...item, qty: clamped, comboDiscountBdt };
+        })
         .filter((i) => i.qty > 0)
     );
   };
@@ -310,11 +385,19 @@ export default function App() {
             e.preventDefault();
             navigate('/');
           }}
-          className="h-16 px-5 flex items-center border-b border-[#EEF3F6] text-left"
+          className="h-16 px-5 flex items-center gap-2 border-b border-[#EEF3F6] text-left"
         >
-          <span className="font-display text-xl font-bold tracking-tight text-[#06718B] whitespace-nowrap truncate">
-            {settings.store.storeName}
-          </span>
+          {settings.store.logoUrl ? (
+            <img
+              src={settings.store.logoUrl}
+              alt={settings.store.storeName}
+              className="h-9 max-w-[164px] object-contain"
+            />
+          ) : (
+            <span className="font-display text-xl font-bold tracking-tight text-[#06718B] whitespace-nowrap truncate">
+              {settings.store.storeName}
+            </span>
+          )}
         </a>
 
         <nav className="flex-1 overflow-y-auto py-3 px-2.5 space-y-0.5" aria-label="Product Categories">
@@ -556,12 +639,9 @@ export default function App() {
                 </span>
               )}
             </a>
-            <a
-              href="/cart"
-              onClick={(e) => {
-                e.preventDefault();
-                navigate('/cart');
-              }}
+            <button
+              type="button"
+              onClick={() => setCartDrawerOpen(true)}
               aria-label={`Shopping cart (${totalCartCount} items)`}
               className="relative w-10 h-10 rounded-full bg-white text-[#11222B] flex items-center justify-center hover:bg-[#E6F4F7]"
             >
@@ -571,7 +651,7 @@ export default function App() {
                   {totalCartCount}
                 </span>
               )}
-            </a>
+            </button>
             <a
               href="/account"
               onClick={(e) => {
@@ -597,7 +677,6 @@ export default function App() {
               { path: '/track', label: locale === 'bn' ? 'অর্ডার ট্র্যাক' : 'Track Order', active: route.name === 'track' },
               { path: '/lp/royal-cotton-panjabi', label: locale === 'bn' ? 'কম্বো অফার' : 'Combo Offer', active: route.name === 'funnel' },
               { path: '/admin', label: 'Admin', active: route.name === 'admin' },
-              { path: '/docs', label: 'Docs', active: route.name === 'docs' },
             ].map((nav) => (
               <a
                 key={nav.path}
@@ -827,7 +906,6 @@ export default function App() {
                   { path: '/return-refund-policy', label: 'Return & Refund Policy' },
                   { path: '/privacy-policy', label: 'Privacy Policy' },
                   { path: '/terms-conditions', label: 'Terms & Conditions' },
-                  { path: '/docs', label: 'Platform Docs' },
                 ].map((link) => (
                   <a
                     key={link.path}
@@ -954,12 +1032,11 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   setMobileMenuOpen(false);
-                  navigate('/docs');
+                  navigate('/track');
                 }}
                 className="py-2 text-xs font-semibold rounded-lg border border-[#D5DFE6] inline-flex items-center justify-center gap-1"
               >
-                <BookOpen className="w-3.5 h-3.5" />
-                Docs
+                Track Order
               </button>
             </div>
           </div>
@@ -1038,6 +1115,20 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <CartDrawer
+        open={cartDrawerOpen}
+        lang={locale}
+        items={cartItems}
+        freeDeliveryMinBdt={settings.delivery.freeDeliveryThresholdBdt}
+        onClose={() => setCartDrawerOpen(false)}
+        onUpdateQty={handleSetQtyAbsolute}
+        onRemoveItem={handleRemoveItem}
+        onCheckout={() => {
+          setCartDrawerOpen(false);
+          navigate('/checkout');
+        }}
+      />
     </div>
   );
 }

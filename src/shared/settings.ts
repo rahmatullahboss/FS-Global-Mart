@@ -107,6 +107,7 @@ export const ALL_BD_DISTRICTS: BdDistrictEntry[] = [
 export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   store: {
     storeName: 'FS Global Mart',
+    logoUrl: '',
     taglineEn: 'Trusted Local Shopping With Open-Box COD',
     taglineBn: 'ওপেন-বক্স চেকসহ বিশ্বস্ত দেশি অনলাইন শপিং',
     helplinePhone: '09613-828600 / 01711-000222',
@@ -597,6 +598,7 @@ export function sanitizeStoreSettings(input: unknown, current: StoreSettings): S
   return {
     store: {
       storeName: str(s.storeName, current.store.storeName, 80) || current.store.storeName,
+      logoUrl: str(s.logoUrl, current.store.logoUrl ?? '', 500),
       taglineEn: str(s.taglineEn, current.store.taglineEn, 140),
       taglineBn: str(s.taglineBn, current.store.taglineBn, 140),
       helplinePhone: str(s.helplinePhone, current.store.helplinePhone, 60),

@@ -1,33 +1,26 @@
-# 06. BD Anti-Fraud, COD Protection & Courier Dispatch Flow
+# 06 — BD Anti-Fraud, COD Integrity & Live Courier Flow
 
-## 1. End-to-End Risk Scoring Pipeline
-Before every COD order enters `processing`, FS Global Mart computes a deterministic `0–100` risk score:
+## 1. Atomic Inventory & Oversell Prevention (`server/services/orders.ts`)
+1. **Variant Aggregation:** Duplicate `variantId` line items in a checkout payload are summed before locking so a buyer cannot bypass stock limits with split lines.
+2. **Deadlock-Free Row Locking:** Inside a single PostgreSQL transaction, checkout runs `SELECT ... FROM product_variants WHERE id = ANY($1) ORDER BY id ASC FOR UPDATE`, verifies `stock_qty >= requestedQty`, and decrements stock with database-enforced `CHECK (stock_qty >= 0)`.
+3. **Idempotency & Cooldown:** Persists `idempotency_keys` atomically in PostgreSQL (replaying exact order responses without double-deducting stock) and enforces a **3-minute duplicate cooldown** for identical normalized BD phone + identical cart hash (`cart_hash`).
+4. **Idempotent Auto-Restock:** Transitioning an order to `cancelled` or `returned` (via Admin UI or Courier Webhook) checks `orders.stock_restocked = false`, restores exact variant quantities inside a transaction, appends immutable `stock_movements` ledger rows, and flips `stock_restocked = true` so repeated status toggles never double-restock.
 
-1. **Phone Validation & Normalization:** Strict BD regex `^(\+?88)?01[3-9]\d{8}$` normalized to canonical `01XXXXXXXXX` (and `E.164 +8801XXXXXXXXX`).
-2. **Internal Blocklist & Duplicate Cooldown:** Blocks flagged numbers/IPs; rejects identical `(phone, cart_hash)` within 10 minutes to prevent double-clicks and competitor spam.
-3. **Multi-Courier Delivery Success Ratio (KV Cached 6h):** Queries Steadfast / Pathao / RedX history adapter.
-   - `>= 85%` success ratio → **Low Risk** (`0–25` score) → Standard Full COD approved.
-   - `60%–84%` success ratio → **Medium Risk** (`26–59` score) → Call-Center confirmation required.
-   - `< 60%` success ratio or `>= 2` RTOs → **High Risk** (`60–89` score) → Auto-triggers **Partial Advance COD** (customer pays delivery fee `৳60 / ৳100 / ৳120` upfront via bKash/Nagad/SSLCommerz) or SMS OTP verification.
-   - Blocklisted / `>= 4` fake returns → **Blocked** (`90–100` score) → Prepaid 100% required.
-4. **Zone-Based Delivery Charge Rules:**
-   - **Inside Dhaka:** `৳60` (24–48h)
-   - **Sub-Dhaka (Gazipur, Savar, Narayanganj, Keraniganj):** `৳100` (48h)
-   - **Outside Dhaka (Remaining 60+ districts):** `৳120` (2–4 days)
-   - Optional weight surcharge above `1kg` or Free Delivery threshold (`>= ৳3,500`) / Combo Tier 3 free delivery.
+## 2. Database-Driven Anti-Fraud & Bot Protection
+- **Zero Hardcoded Dummy Lists:** Legacy hardcoded risky phone sets and hardcoded coupons were removed from `src/shared/bd.ts`.
+- **DB-Backed Risk Engine (`server/services/risk.ts`):** Evaluates normalized BD phone (`^01[3-9]\d{8}$`) against PostgreSQL `fraud_blocklist`, historical `returned`/`cancelled` counts, 24h order velocity, address completeness, and order total.
+- **Bot & Abuse Defenses (`server/middleware/rateLimit.ts`):** PostgreSQL-backed TTL rate limiting (`rate_limit_buckets`), honeypot field validation, and Cloudflare Turnstile server-side verification (`TURNSTILE_SECRET_KEY`).
+- **Lead Recovery:** Both `CheckoutPage.tsx` and `LandingFunnelView.tsx` debounce-capture valid BD phone leads to `incomplete_checkouts` for outbound call confirmation.
 
-## 2. Call-Center Confirmation & Recovery Workflow
-- Abandoned checkouts enter **`incomplete_checkouts`** the moment a valid 11-digit BD phone is typed.
-- Operators open **Incomplete Orders**, click **WhatsApp Follow-up** (pre-filled message with product + price) or **Convert to Order**.
-- Confirmed orders log call attempts (`confirmed`, `no_answer`, `hold`, `wrong_number`) with internal notes.
+## 3. Live Courier Integrations (`server/services/couriers.ts`)
+No fake tracking numbers or mock dispatches exist. Unconfigured providers return explicit `503` configuration errors.
+- **Steadfast Courier (Packzy API):** Live `POST https://portal.packzy.com/api/v1/create_order` with `Api-Key` and `Secret-Key` headers; stores returned `consignment_id` and `tracking_code` in `courier_shipments` and `orders`.
+- **Pathao Courier (Hermes API):** Live OAuth2 token acquisition/refresh (`POST /aladdin/api/v1/issue-token`), live parcel booking (`POST /aladdin/api/v1/orders` omitting unset optional location IDs), and live rate quotes (`POST /aladdin/api/v1/merchant/price-plan`).
+- **RedX & Own Rider:** Live RedX parcel booking when configured, plus explicit `own_rider` manual mode for local in-house delivery.
 
-## 3. Clean-Room Courier Strategy Adapters (`packages/integrations`)
-All adapters implement a common `CourierProvider` interface (`createParcel`, `createBulkParcels`, `trackParcel`, `verifyWebhookSignature`):
-- **Steadfast Courier** — API Key/Secret header auth, instant consignment tracking code.
-- **Pathao Courier** — OAuth token cached in KV, City/Zone/Area hierarchical mapping synced nightly.
-- **RedX Logistics** — JWT token auth, bulk dispatch batching & webhook status normalization.
+## 4. Verified Courier Webhooks (`server/routes/webhooks.ts`)
+- **Steadfast:** Verifies `Authorization: Bearer <STEADFAST_WEBHOOK_TOKEN>`, deduplicates via `courier_webhook_events.event_hash`, updates order status, triggers idempotent auto-restock on `returned`, and returns HTTP `200` `{ status: "success", message: "Webhook received successfully." }`.
+- **Pathao:** Verifies `X-Pathao-Signature` against `PATHAO_WEBHOOK_SECRET`, returns HTTP `202` with `X-Pathao-Merchant-Webhook-Integration-Secret` on `webhook_integration` handshake, and processes delivery/return events idempotently with auto-restock.
 
-## 4. RTO Leakage & COD Reconciliation
-Every returned parcel requires a mandatory **Return Reason Tag**:
-`Size Mismatch`, `Customer Refused`, `Wrong Number`, `Damaged`, `Late Delivery`, `Fake Order`.
-Weekly analytics isolate RTO cost (`rto_shipping_loss_bdt`) by **product SKU**, **FB Ad landing page**, and **district**. The **COD Settlement Ledger** reconciles `Expected COD − Delivery Fee − COD Charge (1%) = Net Bank Payout`.
+## 5. Live BD SMS Adapters (`server/services/sms.ts`)
+- Supports **BulkSMSBD** (`https://bulksmsbd.net/api/smsapi`, verifying response code `202`) and **SSL Wireless** (`https://smsplus.sslwireless.com/api/v3/send-sms`). Never logs fake success when credentials are missing.

@@ -3,7 +3,7 @@ import type { CartItem } from '../shared/types';
 const CART_KEY = 'fsgm_cart_v1';
 const CLIENT_ID_KEY = 'fsgm_client_id_v1';
 
-// Keep auth tokens strictly in JS memory so they are never persisted in localStorage.
+// Keep auth tokens strictly in JS memory (primary auth also uses HttpOnly cookies via credentials: 'include').
 let memoryCustomerToken: string | null = null;
 let memoryAdminToken: string | null = null;
 
@@ -72,4 +72,55 @@ export function adminHeaders(extra?: Record<string, string>): Record<string, str
   };
   if (memoryAdminToken) headers.Authorization = `Bearer ${memoryAdminToken}`;
   return headers;
+}
+
+export async function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  return fetch(input, {
+    credentials: 'include',
+    ...init,
+    headers: {
+      ...apiHeaders(),
+      ...(init.headers as Record<string, string> | undefined),
+    },
+  });
+}
+
+export async function adminFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const isFormData = typeof FormData !== 'undefined' && init.body instanceof FormData;
+  const baseHeaders: Record<string, string> = {};
+  if (!isFormData) baseHeaders['Content-Type'] = 'application/json';
+  if (memoryAdminToken) baseHeaders.Authorization = `Bearer ${memoryAdminToken}`;
+
+  return fetch(input, {
+    credentials: 'include',
+    ...init,
+    headers: {
+      ...baseHeaders,
+      ...(init.headers as Record<string, string> | undefined),
+    },
+  });
+}
+
+export async function uploadAdminMedia(
+  file: File,
+  folder: 'products' | 'banners' | 'logos' | 'categories' = 'products'
+): Promise<{
+  url: string;
+  cardUrl: string;
+  thumbUrl: string;
+  width: number;
+  height: number;
+}> {
+  const fd = new FormData();
+  fd.append('file', file);
+  fd.append('folder', folder);
+  const res = await adminFetch('/api/v1/admin/media/upload', {
+    method: 'POST',
+    body: fd,
+  });
+  const json = await res.json();
+  if (!res.ok) {
+    throw new Error(json?.error?.message || json?.message || 'Media upload failed');
+  }
+  return json.data ?? json;
 }

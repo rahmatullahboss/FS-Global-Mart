@@ -116,6 +116,22 @@ export interface SellerInfo {
   yearsActive: number;
 }
 
+export interface ProductMediaItem {
+  id: string;
+  url: string;
+  thumbUrl?: string;
+  altText?: string;
+  sortOrder: number;
+  isPrimary?: boolean;
+}
+
+export interface BrandItem {
+  id: string;
+  slug: string;
+  name: string;
+  logoUrl?: string;
+}
+
 export interface Product {
   id: string;
   slug: string;
@@ -127,6 +143,7 @@ export interface Product {
   subcategoryName?: string;
   brand: string;
   imageUrl?: string;
+  media?: ProductMediaItem[];
   visualPreset: VisualPreset;
   priceBdt: number;
   compareAtBdt?: number;
@@ -137,6 +154,7 @@ export interface Product {
   originTag: string;
   leadTimeDays: string;
   availability: AvailabilityMode;
+  status?: 'active' | 'draft' | 'archived';
   isPremiumSeller?: boolean;
   isNew?: boolean;
   freeDelivery?: boolean;
@@ -153,6 +171,7 @@ export interface Product {
 }
 
 export interface SubCategoryItem {
+  id?: string;
   slug: string;
   nameEn: string;
   nameBn: string;
@@ -161,6 +180,7 @@ export interface SubCategoryItem {
 }
 
 export interface CategoryItem {
+  id?: string;
   slug: string;
   nameEn: string;
   nameBn: string;
@@ -175,6 +195,7 @@ export interface CategoryItem {
     | 'baby'
     | 'watches'
     | 'gadgets';
+  sortOrder?: number;
   subCategories: SubCategoryItem[];
 }
 
@@ -194,6 +215,8 @@ export interface HeroSlide {
   secondaryPath: string;
   imageUrl?: string;
   bgTone: string;
+  sortOrder?: number;
+  active?: boolean;
 }
 
 export interface VideoReel {
@@ -242,11 +265,13 @@ export interface CartItem {
   unitPriceBdt: number;
   costPriceBdt: number;
   qty: number;
+  maxStockQty?: number;
   weightGrams: number;
   availability?: AvailabilityMode;
   freeDelivery?: boolean;
   comboTierId?: string;
   comboDiscountBdt?: number;
+  comboTiers?: ComboTier[];
   selected?: boolean;
 }
 
@@ -493,6 +518,7 @@ export interface DistrictRateOverride {
 export interface StoreSettings {
   store: {
     storeName: string;
+    logoUrl: string;
     taglineEn: string;
     taglineBn: string;
     helplinePhone: string;
@@ -612,4 +638,34 @@ export interface SecretStatusItem {
   configured: boolean;
   purpose: string;
 }
+
+export interface ProductFacets {
+  brands: Record<string, number>;
+  sizes: Record<string, number>;
+  colors: Record<string, number>;
+  categories: Record<string, number>;
+}
+
+export interface FraudBlocklistItem {
+  id: string;
+  phoneLocal: string;
+  reason: string;
+  level: 'high' | 'blocked';
+  createdAt: string;
+}
+
+export interface StorefrontBootstrapPayload {
+  settings: StoreSettings;
+  categories: CategoryItem[];
+  brands: BrandItem[];
+  heroSlides: HeroSlide[];
+  videoReels: VideoReel[];
+  coupons: CouponItem[];
+  featured: Product[];
+  trending: Product[];
+  flashSale: Product[];
+  newArrivals: Product[];
+  turnstileSiteKey?: string;
+}
+
 

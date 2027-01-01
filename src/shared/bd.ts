@@ -34,12 +34,26 @@ export const BANGLISH_SYNONYMS: Record<string, string[]> = {
   sari: ['শাড়ি', 'saree', 'women', 'women wear', 'three piece', 'থ্রি পিস', 'dress', 'abaya'],
 };
 
-export const COUPONS: Record<string, { discountBdt: number; minSubtotalBdt: number; label: string }> = {
-  FS100: { discountBdt: 100, minSubtotalBdt: 1200, label: '৳100 off orders above ৳1,200' },
-  SF100: { discountBdt: 100, minSubtotalBdt: 1200, label: '৳100 off orders above ৳1,200' },
-  EID250: { discountBdt: 250, minSubtotalBdt: 2500, label: '৳250 off Eid orders above ৳2,500' },
-  DHAKA150: { discountBdt: 150, minSubtotalBdt: 1800, label: '৳150 off local ready-stock orders' },
-};
+export function computeComboDiscountForQty(
+  comboTiers: Array<{ id: string; qty: number; discountBdt: number; freeDelivery?: boolean }> | undefined,
+  qty: number
+): { comboTierId?: string; comboDiscountBdt: number; freeDelivery?: boolean } {
+  if (!comboTiers || comboTiers.length === 0 || qty <= 0) {
+    return { comboDiscountBdt: 0 };
+  }
+  const eligible = [...comboTiers]
+    .filter((tier) => qty >= tier.qty)
+    .sort((a, b) => b.qty - a.qty);
+  if (eligible.length === 0) {
+    return { comboDiscountBdt: 0 };
+  }
+  const best = eligible[0];
+  return {
+    comboTierId: best.id,
+    comboDiscountBdt: Math.max(0, best.discountBdt),
+    freeDelivery: best.freeDelivery,
+  };
+}
 
 export const DELIVERY_ZONE_RULES: DeliveryZoneRule[] = [
   {
@@ -233,10 +247,9 @@ export function calculateOrderPricing(params: {
   }
 
   const normalizedCoupon = params.couponCode?.trim().toUpperCase() ?? '';
-  const dynamicRule = params.dynamicCoupons?.find(
+  const couponRule = params.dynamicCoupons?.find(
     (c) => c.active && c.code.toUpperCase() === normalizedCoupon
   );
-  const couponRule = dynamicRule ?? (normalizedCoupon ? COUPONS[normalizedCoupon] : undefined);
   const afterCombo = Math.max(0, subtotalBdt - comboDiscountBdt);
   let couponDiscountBdt = 0;
   let couponApplied: string | null = null;
@@ -383,6 +396,8 @@ export interface ProductFilterOptions {
   minPrice?: number;
   maxPrice?: number;
   brand?: string;
+  size?: string;
+  color?: string;
   availability?: AvailabilityMode | 'all';
   inStockOnly?: boolean;
   flashSaleOnly?: boolean;
@@ -410,6 +425,18 @@ export function filterAndSortProducts(
   }
   if (filters.brand && filters.brand !== 'all') {
     list = list.filter((p) => p.brand.toLowerCase() === filters.brand!.toLowerCase());
+  }
+  if (filters.size && filters.size !== 'all') {
+    const sizeNorm = filters.size.trim().toLowerCase();
+    list = list.filter((p) =>
+      p.variants.some((v) => (v.size ?? '').trim().toLowerCase() === sizeNorm)
+    );
+  }
+  if (filters.color && filters.color !== 'all') {
+    const colorNorm = filters.color.trim().toLowerCase();
+    list = list.filter((p) =>
+      p.variants.some((v) => (v.color ?? '').trim().toLowerCase() === colorNorm)
+    );
   }
   if (filters.availability && filters.availability !== 'all') {
     list = list.filter((p) => p.availability === filters.availability);
@@ -446,23 +473,25 @@ export function filterAndSortProducts(
   return list;
 }
 
-const KNOWN_RISKY_PHONES = new Set(['01700000099', '01911000088']);
-const BLOCKLIST_PHONES = new Set(['01800000000']);
-
 export function assessCodRisk(params: {
   phoneLocal: string;
   pastDeliveredCount: number;
   pastReturnedCount: number;
+  pastCancelledCount?: number;
   orderTotalBdt: number;
+  settings?: StoreSettings;
+  blocklistEntry?: { level: 'high' | 'blocked'; reason: string } | null;
 }): RiskAssessment {
+  const s = params.settings ?? DEFAULT_STORE_SETTINGS;
   const reasons: string[] = [];
-  if (BLOCKLIST_PHONES.has(params.phoneLocal)) {
+
+  if (params.blocklistEntry?.level === 'blocked') {
     return {
       score: 96,
       level: 'blocked',
-      courierSuccessRatePct: 12,
+      courierSuccessRatePct: 0,
       requirePartialAdvance: true,
-      reasons: ['Phone appears on internal fake-order blocklist'],
+      reasons: [params.blocklistEntry.reason || 'Phone is on the store fraud blocklist'],
     };
   }
 
@@ -470,43 +499,59 @@ export function assessCodRisk(params: {
   let successRate = 92;
 
   const totalPast = params.pastDeliveredCount + params.pastReturnedCount;
+  const successThreshold = s.payments.riskSuccessRateThresholdPct ?? 60;
+
   if (totalPast > 0) {
     successRate = Math.round((params.pastDeliveredCount / totalPast) * 100);
-    if (successRate < 60) {
-      score += 52;
-      reasons.push(`Low multi-courier success ratio (${successRate}%)`);
+    if (successRate < successThreshold) {
+      score += 54;
+      reasons.push(
+        `Courier delivery success ratio (${successRate}%) is below store threshold (${successThreshold}%)`
+      );
     } else if (successRate < 85) {
       score += 24;
-      reasons.push(`Moderate courier success ratio (${successRate}%)`);
+      reasons.push(`Moderate courier delivery success ratio (${successRate}%)`);
     } else {
       score -= 6;
       reasons.push(`Verified repeat buyer (${successRate}% delivery rate)`);
     }
   } else {
     score += 8;
-    reasons.push('First-time buyer — standard verification recommended');
+    reasons.push('First-time buyer — standard phone confirmation recommended');
   }
 
-  if (KNOWN_RISKY_PHONES.has(params.phoneLocal)) {
+  if ((params.pastCancelledCount ?? 0) >= 3) {
+    score += 20;
+    reasons.push(`Multiple prior cancelled orders (${params.pastCancelledCount})`);
+  }
+
+  if (params.blocklistEntry?.level === 'high') {
     score = Math.max(score, 74);
-    successRate = Math.min(successRate, 48);
-    reasons.push('Flagged in local return history check (advance recommended)');
+    reasons.push(params.blocklistEntry.reason || 'Flagged in store high-risk watchlist');
   }
 
-  if (params.orderTotalBdt >= 6000) {
-    score += 12;
-    reasons.push('High-value COD parcel above ৳6,000');
+  const autoPartialAbove = s.payments.riskAutoPartialAboveBdt ?? 6000;
+  if (autoPartialAbove > 0 && params.orderTotalBdt >= autoPartialAbove) {
+    score += 18;
+    reasons.push(`High-value COD parcel above ৳${autoPartialAbove.toLocaleString('en-US')}`);
   }
 
   const bounded = Math.max(0, Math.min(100, score));
   const level: RiskLevel =
     bounded >= 90 ? 'blocked' : bounded >= 60 ? 'high' : bounded >= 30 ? 'medium' : 'low';
 
+  const requirePartialAdvance =
+    s.payments.codRiskCheckEnabled &&
+    (level === 'high' ||
+      level === 'blocked' ||
+      (autoPartialAbove > 0 && params.orderTotalBdt >= autoPartialAbove) ||
+      (totalPast > 0 && successRate < successThreshold));
+
   return {
     score: bounded,
     level,
     courierSuccessRatePct: successRate,
-    requirePartialAdvance: level === 'high' || level === 'blocked',
+    requirePartialAdvance,
     reasons,
   };
 }

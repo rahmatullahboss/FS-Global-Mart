@@ -1,0 +1,13 @@
+[Unit]
+Description=FS Global Mart Encrypted PostgreSQL 19 Backup to Cloudflare R2
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/fs-global-mart/backup.env
+WorkingDirectory=/opt/fs-global-mart
+ExecStart=/bin/bash /opt/fs-global-mart/infra/scripts/backup-to-r2.sh
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
