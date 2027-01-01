@@ -1,0 +1,65 @@
+services:
+  postgres:
+    image: postgres:19.0-alpine3.25
+    container_name: fs-postgres
+    restart: unless-stopped
+    command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]
+    environment:
+      POSTGRES_DB: fs_global_mart
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      # PG18/PG19 breaking layout change: mount at /var/lib/postgresql (NOT /data)
+      # Cluster initializes in /var/lib/postgresql/19/docker for clean pg_upgrade.
+      - pg_data:/var/lib/postgresql
+      - ./postgres.conf:/etc/postgresql/postgresql.conf:ro
+      - ./certs/server.crt:/etc/postgresql/server.crt:ro
+      - ./certs/server.key:/etc/postgresql/server.key:ro
+    networks:
+      - fs_private
+    mem_limit: 3500m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d fs_global_mart"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  meilisearch:
+    image: getmeili/meilisearch:v1.60.2
+    container_name: fs-meilisearch
+    restart: unless-stopped
+    environment:
+      MEILI_ENV: production
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY}
+      MEILI_MAX_INDEXING_MEMORY: 1Gb
+      MEILI_NO_ANALYTICS: "true"
+    volumes:
+      - meili_data:/meili_data
+    networks:
+      - fs_private
+    mem_limit: 2048m
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.12.2
+    container_name: fs-cloudflared
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      meilisearch:
+        condition: service_started
+    networks:
+      - fs_private
+    mem_limit: 256m
+
+volumes:
+  pg_data:
+  meili_data:
+
+networks:
+  fs_private:
+    driver: bridge
+    internal: true

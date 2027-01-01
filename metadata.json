@@ -1,0 +1,6 @@
+{
+  "name": "SF Global Mart",
+  "description": "High-conversion Bangladesh & global hybrid e-commerce storefront, F-commerce call-center operations console, and Cloudflare + VPS architecture blueprint.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
