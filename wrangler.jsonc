@@ -22,7 +22,8 @@
     "APP_ORIGIN": "https://fs-global-mart.rahmatullahzisan.workers.dev",
     "TRUST_PROXY": "true",
     "SESSION_COOKIE_SECURE": "true",
-    "MEILI_INDEX_NAME": "products"
+    "MEILI_INDEX_NAME": "products",
+    "GOOGLE_CLIENT_ID": "477759293578-nsvdpka1mtocbh1o7ucpuuos0fga5fpu.apps.googleusercontent.com"
   },
   "hyperdrive": [
     {
