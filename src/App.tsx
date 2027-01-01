@@ -39,6 +39,12 @@ import { ShippingCalculatorPage } from './components/ShippingCalculatorPage';
 import { ShopPage } from './components/ShopPage';
 import { WishlistPage } from './components/WishlistPage';
 import {
+  initStoreAnalytics,
+  trackAddToCart,
+  trackPageView,
+  trackPurchase,
+} from './lib/analytics';
+import {
   apiHeaders,
   getAuthToken,
   loadPersistedCart,
@@ -103,7 +109,7 @@ function CategoryIcon({ iconKey }: { iconKey: CategoryItem['iconKey'] }) {
 }
 
 export default function App() {
-  const { route, navigate } = useAppRouter();
+  const { route, pathname, navigate } = useAppRouter();
   const [locale, setLocale] = useState<Locale>('en');
 
   const [slides, setSlides] = useState<HeroSlide[]>([]);
@@ -288,6 +294,7 @@ export default function App() {
         : incoming.comboDiscountBdt ?? 0;
       return [...prev, { ...incoming, qty: safeQty, maxStockQty: cap, comboDiscountBdt, selected: true }];
     });
+    trackAddToCart(incoming);
     if (goToCheckout) {
       setCartDrawerOpen(false);
       navigate('/checkout');
@@ -342,7 +349,16 @@ export default function App() {
     setCartItems((prev) => prev.map((i) => ({ ...i, selected })));
   };
 
-  const handleOrderPlaced = (_order: OrderRecord) => {
+  useEffect(() => {
+    initStoreAnalytics(settings);
+  }, [settings]);
+
+  useEffect(() => {
+    trackPageView(pathname);
+  }, [pathname]);
+
+  const handleOrderPlaced = (order: OrderRecord) => {
+    trackPurchase(order);
     setCartItems((prev) => prev.filter((i) => i.selected === false));
     void loadBootstrap();
   };

@@ -497,6 +497,48 @@ export function AdminSettingsPanel({
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </label>
+            <label className="block text-xs font-semibold text-slate-700">
+              Meta (Facebook) Pixel ID
+              <input
+                value={draft.store.metaPixelId ?? ''}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    store: { ...draft.store, metaPixelId: e.target.value.replace(/[^\d]/g, '') },
+                  })
+                }
+                placeholder="e.g. 123456789012345"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+              />
+            </label>
+            <label className="block text-xs font-semibold text-slate-700">
+              Google Tag Manager (GTM) ID
+              <input
+                value={draft.store.gtmId ?? ''}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    store: { ...draft.store, gtmId: e.target.value.trim().toUpperCase() },
+                  })
+                }
+                placeholder="e.g. GTM-XXXXXXX"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono uppercase"
+              />
+            </label>
+            <label className="block text-xs font-semibold text-slate-700">
+              GA4 Measurement ID
+              <input
+                value={draft.store.ga4MeasurementId ?? ''}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    store: { ...draft.store, ga4MeasurementId: e.target.value.trim().toUpperCase() },
+                  })
+                }
+                placeholder="e.g. G-XXXXXXXXXX"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono uppercase"
+              />
+            </label>
           </div>
           <label className="block text-xs font-semibold text-slate-700">
             Invoice Footer Note
@@ -1037,7 +1079,7 @@ export function AdminSettingsPanel({
                   </div>
                 </div>
                 <div className="grid gap-2 md:grid-cols-2">
-                  {testQuote.courierOptions.map((opt) => {
+                  {(testQuote.courierOptions ?? []).map((opt) => {
                     const badge = sourceBadge(opt.source);
                     return (
                       <div key={opt.provider} className="rounded-xl border border-slate-200 bg-white p-3 space-y-1">

@@ -471,42 +471,33 @@ export async function computeLiveDeliveryQuote(params: {
   pathaoCityId?: number;
   pathaoZoneId?: number;
 }): Promise<{
+  district: string;
+  weightKg: number;
+  subtotalBdt: number;
   zone: string;
+  zoneLabel: string;
+  appliedRuleSource: string;
+  deliveryFeeBdt: number;
   feeBdt: number;
-  source: 'pathao_live' | 'store_zone';
+  baseFeeBdt: number;
+  extraWeightFeeBdt: number;
+  isFreeDelivery: boolean;
   freeDeliveryApplied: boolean;
+  etaLabel: string;
+  codAvailable: boolean;
+  openBoxCheck: boolean;
+  source: 'pathao_live' | 'store_zone';
+  courierOptions: Array<{
+    provider: 'steadfast' | 'pathao' | 'redx' | 'own_rider';
+    label: string;
+    deliveryChargeBdt: number | null;
+    codChargeBdt: number | null;
+    etaLabel: string;
+    source: 'live_api' | 'store_rule' | 'static_rate_chart' | 'not_configured';
+    available: boolean;
+    note: string;
+  }>;
 }> {
-  const zone = getZoneForDistrict(params.district);
-  const freeThreshold = params.settings.delivery.freeDeliveryThresholdBdt ?? 3500;
-  const freeApplied =
-    Boolean(params.freeDeliveryFlag) ||
-    (params.settings.delivery.freeDeliveryEnabled && params.subtotalBdt >= freeThreshold);
-
-  if (freeApplied) {
-    return { zone, feeBdt: 0, source: 'store_zone', freeDeliveryApplied: true };
-  }
-
-  if (params.pathaoCityId && params.pathaoZoneId) {
-    const env = getEnv();
-    if (env.PATHAO_CLIENT_ID && env.PATHAO_CLIENT_SECRET && env.PATHAO_STORE_ID) {
-      try {
-        const plan = await calculatePathaoPricePlan({
-          recipientCityId: params.pathaoCityId,
-          recipientZoneId: params.pathaoZoneId,
-          itemWeightKg: params.weightKg,
-        });
-        return {
-          zone,
-          feeBdt: plan.finalPrice,
-          source: 'pathao_live',
-          freeDeliveryApplied: false,
-        };
-      } catch {
-        // Fall through to store zone pricing if live quote fails
-      }
-    }
-  }
-
   const estimate = calculateLocalDeliveryEstimate({
     district: params.district,
     weightKg: params.weightKg,
@@ -515,11 +506,124 @@ export async function computeLiveDeliveryQuote(params: {
     settings: params.settings,
   });
 
+  const env = getEnv();
+  let pathaoLivePrice: number | null = null;
+
+  if (!estimate.isFreeDelivery && params.pathaoCityId && params.pathaoZoneId) {
+    if (env.PATHAO_CLIENT_ID && env.PATHAO_CLIENT_SECRET && env.PATHAO_STORE_ID) {
+      try {
+        const plan = await calculatePathaoPricePlan({
+          recipientCityId: params.pathaoCityId,
+          recipientZoneId: params.pathaoZoneId,
+          itemWeightKg: params.weightKg,
+        });
+        pathaoLivePrice = plan.finalPrice;
+      } catch {
+        // Fall through to store zone pricing if live quote fails
+      }
+    }
+  }
+
+  const feeBdt = estimate.isFreeDelivery ? 0 : (pathaoLivePrice ?? estimate.totalFeeBdt);
+  const codChargePct = params.settings.delivery.codChargePct ?? 0;
+  const codChargeBdt = codChargePct > 0 ? Math.round((params.subtotalBdt * codChargePct) / 100) : 0;
+
+  const courierOptions: Array<{
+    provider: 'steadfast' | 'pathao' | 'redx' | 'own_rider';
+    label: string;
+    deliveryChargeBdt: number | null;
+    codChargeBdt: number | null;
+    etaLabel: string;
+    source: 'live_api' | 'store_rule' | 'static_rate_chart' | 'not_configured';
+    available: boolean;
+    note: string;
+  }> = [];
+
+  if (
+    params.settings.delivery.ownDeliveryEnabled &&
+    params.settings.delivery.ownDeliveryDistricts.includes(params.district)
+  ) {
+    courierOptions.push({
+      provider: 'own_rider',
+      label: params.settings.delivery.ownDeliveryLabelEn || 'Own Local Rider',
+      deliveryChargeBdt: estimate.isFreeDelivery ? 0 : params.settings.delivery.ownDeliveryFeeBdt,
+      codChargeBdt: 0,
+      etaLabel: params.settings.delivery.ownDeliveryEtaLabel || 'Same Day (2–6 Hours)',
+      source: 'store_rule',
+      available: true,
+      note: 'Direct local dispatch by store rider.',
+    });
+  }
+
+  if (params.settings.couriers.enableSteadfast) {
+    const configured = Boolean(env.STEADFAST_API_KEY && env.STEADFAST_SECRET_KEY);
+    courierOptions.push({
+      provider: 'steadfast',
+      label: 'Steadfast Courier',
+      deliveryChargeBdt: feeBdt,
+      codChargeBdt,
+      etaLabel: estimate.etaLabel,
+      source: configured ? 'static_rate_chart' : 'not_configured',
+      available: true,
+      note: configured
+        ? 'Live dispatch ready via Steadfast API.'
+        : 'Store rate chart active; add Steadfast API keys in Secrets for auto-dispatch.',
+    });
+  }
+
+  if (params.settings.couriers.enablePathao) {
+    const configured = Boolean(env.PATHAO_CLIENT_ID && env.PATHAO_CLIENT_SECRET && env.PATHAO_STORE_ID);
+    courierOptions.push({
+      provider: 'pathao',
+      label: 'Pathao Courier',
+      deliveryChargeBdt: pathaoLivePrice ?? feeBdt,
+      codChargeBdt,
+      etaLabel: estimate.etaLabel,
+      source: pathaoLivePrice !== null ? 'live_api' : configured ? 'static_rate_chart' : 'not_configured',
+      available: true,
+      note:
+        pathaoLivePrice !== null
+          ? 'Live price plan from Pathao Hermes API.'
+          : configured
+            ? 'Pathao dispatch ready; using store zone rate.'
+            : 'Store rate chart active; add Pathao credentials in Secrets for live quotes.',
+    });
+  }
+
+  if (params.settings.couriers.enableRedx) {
+    const configured = Boolean(env.REDX_API_TOKEN);
+    courierOptions.push({
+      provider: 'redx',
+      label: 'RedX Logistics',
+      deliveryChargeBdt: feeBdt,
+      codChargeBdt,
+      etaLabel: estimate.etaLabel,
+      source: configured ? 'static_rate_chart' : 'not_configured',
+      available: true,
+      note: configured
+        ? 'Live dispatch ready via RedX API.'
+        : 'Store rate chart active; add RedX API token in Secrets for auto-dispatch.',
+    });
+  }
+
   return {
+    district: params.district,
+    weightKg: params.weightKg,
+    subtotalBdt: params.subtotalBdt,
     zone: estimate.zone,
-    feeBdt: estimate.totalFeeBdt,
-    source: 'store_zone',
+    zoneLabel: estimate.rule.labelEn,
+    appliedRuleSource: estimate.appliedRuleSource,
+    deliveryFeeBdt: feeBdt,
+    feeBdt,
+    baseFeeBdt: estimate.baseFeeBdt,
+    extraWeightFeeBdt: estimate.extraWeightFeeBdt,
+    isFreeDelivery: estimate.isFreeDelivery,
     freeDeliveryApplied: estimate.isFreeDelivery,
+    etaLabel: estimate.etaLabel,
+    codAvailable: estimate.codAvailable,
+    openBoxCheck: params.settings.delivery.openBoxCheckEnabled,
+    source: pathaoLivePrice !== null ? 'pathao_live' : 'store_zone',
+    courierOptions,
   };
 }
 

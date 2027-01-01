@@ -139,6 +139,12 @@ export function AdminCommandCenter({
   const [newMediaUrls, setNewMediaUrls] = useState<string[]>([]);
   const [uploadingMedia, setUploadingMedia] = useState(false);
 
+  // Quick Product Edit state
+  const [editingProdId, setEditingProdId] = useState<string | null>(null);
+  const [editTitleEn, setEditTitleEn] = useState('');
+  const [editPrice, setEditPrice] = useState('');
+  const [editComparePrice, setEditComparePrice] = useState('');
+
   // Taxonomy & Hero Banner forms
   const [catNameEn, setCatNameEn] = useState('');
   const [catNameBn, setCatNameBn] = useState('');
@@ -1056,25 +1062,89 @@ export function AdminCommandCenter({
             <h2 className="text-sm font-bold">Catalog Products ({productsTotal})</h2>
             <div className="divide-y divide-[#EEF3F6] text-xs">
               {products.map((p) => (
-                <div key={p.id} className="py-2.5 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="font-semibold truncate">{p.titleEn}</div>
-                    <div className="text-[#5A6D78]">
-                      {p.brand} · {formatBdt(p.priceBdt)} · {p.variants.length} variant(s)
+                <div key={p.id} className="py-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="font-semibold truncate">{p.titleEn}</div>
+                      <div className="text-[#5A6D78]">
+                        {p.brand} · {formatBdt(p.priceBdt)} · {p.variants.length} variant(s)
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (editingProdId === p.id) {
+                            setEditingProdId(null);
+                          } else {
+                            setEditingProdId(p.id);
+                            setEditTitleEn(p.titleEn);
+                            setEditPrice(String(p.priceBdt));
+                            setEditComparePrice(String(p.compareAtBdt ?? ''));
+                          }
+                        }}
+                        className="text-[#06718B] hover:underline font-semibold"
+                      >
+                        {editingProdId === p.id ? 'Close' : 'Edit'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await adminFetch(`/api/v1/admin/products/${p.id}`, { method: 'DELETE' });
+                          showToast('Product archived');
+                          void loadOperationalData();
+                          onCatalogChanged();
+                        }}
+                        className="text-[#CF2345] hover:underline font-semibold"
+                      >
+                        Archive
+                      </button>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await adminFetch(`/api/v1/admin/products/${p.id}`, { method: 'DELETE' });
-                      showToast('Product archived');
-                      void loadOperationalData();
-                      onCatalogChanged();
-                    }}
-                    className="text-[#CF2345] hover:underline font-semibold"
-                  >
-                    Archive
-                  </button>
+                  {editingProdId === p.id && (
+                    <div className="grid sm:grid-cols-4 gap-2 pt-1">
+                      <input
+                        value={editTitleEn}
+                        onChange={(e) => setEditTitleEn(e.target.value)}
+                        placeholder="Title (EN)"
+                        className="sm:col-span-2 h-8 px-2.5 rounded border border-[#D5DFE6]"
+                      />
+                      <input
+                        type="number"
+                        value={editPrice}
+                        onChange={(e) => setEditPrice(e.target.value)}
+                        placeholder="Price ৳"
+                        className="h-8 px-2.5 rounded border border-[#D5DFE6]"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const priceBdt = Number(editPrice);
+                          if (!editTitleEn.trim() || !Number.isFinite(priceBdt) || priceBdt <= 0) return;
+                          const compareVal = Number(editComparePrice);
+                          const res = await adminFetch(`/api/v1/admin/products/${p.id}`, {
+                            method: 'PATCH',
+                            body: JSON.stringify({
+                              titleEn: editTitleEn.trim(),
+                              priceBdt,
+                              ...(Number.isFinite(compareVal) && compareVal > 0 ? { compareAtPriceBdt: compareVal } : {}),
+                            }),
+                          });
+                          if (res.ok) {
+                            showToast('Product updated');
+                            setEditingProdId(null);
+                            void loadOperationalData();
+                            onCatalogChanged();
+                          } else {
+                            showToast('Could not update product');
+                          }
+                        }}
+                        className="h-8 rounded bg-[#06718B] text-white font-semibold"
+                      >
+                        Save
+                      </button>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -1255,6 +1325,25 @@ export function AdminCommandCenter({
             >
               Add Hero Slide
             </button>
+            <ul className="divide-y divide-[#EEF3F6] pt-1">
+              {heroSlides.map((s) => (
+                <li key={s.id} className="py-1.5 flex items-center justify-between gap-2">
+                  <span className="truncate font-medium">{s.titleEn}</span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await adminFetch(`/api/v1/admin/hero-slides/${s.id}`, { method: 'DELETE' });
+                      showToast('Hero slide removed');
+                      void loadOperationalData();
+                      onCatalogChanged();
+                    }}
+                    className="text-[#CF2345] shrink-0"
+                  >
+                    Remove
+                  </button>
+                </li>
+              ))}
+            </ul>
           </div>
         </div>
       )}

@@ -531,6 +531,9 @@ export interface StoreSettings {
     businessHours: string;
     tradeLicenseNo: string;
     facebookPageUrl: string;
+    metaPixelId?: string;
+    gtmId?: string;
+    ga4MeasurementId?: string;
     invoiceFooterNote: string;
     promoBannerCoupon: string;
   };

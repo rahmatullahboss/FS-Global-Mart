@@ -10,6 +10,7 @@ import {
   Store,
   Truck,
 } from 'lucide-react';
+import { trackViewContent } from '../lib/analytics';
 import { apiHeaders } from '../lib/clientStore';
 import { applyProductJsonLd, applySeoMeta, clearProductJsonLd } from '../lib/seo';
 import {
@@ -100,6 +101,7 @@ export function ProductDetailPage({
           ogType: 'product',
         });
         applyProductJsonLd(json.data);
+        trackViewContent(json.data);
       })
       .catch(() => {
         if (!cancelled) setError('Failed to load product details.');

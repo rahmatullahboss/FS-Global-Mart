@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { CheckCircle2, ShieldAlert } from 'lucide-react';
+import { trackInitiateCheckout } from '../lib/analytics';
 import { apiHeaders } from '../lib/clientStore';
 import {
   calculateOrderPricing,
@@ -101,6 +102,13 @@ export function CheckoutPage({
   const cartSignature = activeItems.map((i) => `${i.variantId}:${i.qty}`).join('|');
   useEffect(() => {
     setIdempotencyKey(`chk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+  }, [cartSignature]);
+
+  useEffect(() => {
+    if (activeItems.length > 0) {
+      const subtotal = activeItems.reduce((sum, i) => sum + i.unitPriceBdt * i.qty, 0);
+      trackInitiateCheckout(activeItems, subtotal);
+    }
   }, [cartSignature]);
 
   const selectedDistrictObj =

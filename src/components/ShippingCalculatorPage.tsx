@@ -197,7 +197,7 @@ export function ShippingCalculatorPage({ settings }: { settings: StoreSettings }
       </div>
 
       {/* Live Courier Charge Comparison */}
-      {quote && quote.courierOptions.length > 0 && (
+      {quote && Array.isArray(quote.courierOptions) && quote.courierOptions.length > 0 && (
         <section className="space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-base font-bold text-[#11222B]">
