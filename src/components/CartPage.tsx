@@ -45,22 +45,66 @@ export function CartPage({
     settings,
   });
 
+  const trimmedCoupon = couponInput.trim().toUpperCase();
+  const matchedCoupon = trimmedCoupon
+    ? coupons.find((c) => c.code.toUpperCase() === trimmedCoupon)
+    : undefined;
+  const couponFeedback = (() => {
+    if (!trimmedCoupon) return null;
+    if (pricing.couponApplied && pricing.couponDiscountBdt > 0) {
+      return {
+        ok: true,
+        text:
+          locale === 'bn'
+            ? `কুপন ${pricing.couponApplied} প্রয়োগ হয়েছে (-${formatBdt(pricing.couponDiscountBdt)})`
+            : `Coupon ${pricing.couponApplied} applied (-${formatBdt(pricing.couponDiscountBdt)})`,
+      };
+    }
+    if (!matchedCoupon) {
+      return {
+        ok: false,
+        text: locale === 'bn' ? 'কুপন কোডটি সঠিক নয়।' : 'Invalid coupon code.',
+      };
+    }
+    if (!matchedCoupon.active) {
+      return {
+        ok: false,
+        text: locale === 'bn' ? 'এই কুপনটি বর্তমানে সক্রিয় নয়।' : 'This coupon is currently inactive.',
+      };
+    }
+    if (pricing.subtotalBdt < matchedCoupon.minSubtotalBdt) {
+      const needed = matchedCoupon.minSubtotalBdt - pricing.subtotalBdt;
+      return {
+        ok: false,
+        text:
+          locale === 'bn'
+            ? `এই কুপনের জন্য ন্যূনতম ${formatBdt(matchedCoupon.minSubtotalBdt)} অর্ডার প্রয়োজন (আরও ${formatBdt(needed)} যোগ করুন)।`
+            : `Minimum order of ${formatBdt(matchedCoupon.minSubtotalBdt)} required (add ${formatBdt(needed)} more).`,
+      };
+    }
+    return null;
+  })();
+
   if (items.length === 0) {
     return (
       <div className="max-w-[900px] mx-auto px-4 lg:px-6 py-16 text-center space-y-4">
         <div className="w-16 h-16 mx-auto rounded-full bg-[#E6F4F7] text-[#06718B] flex items-center justify-center">
           <ShoppingBag className="w-7 h-7" />
         </div>
-        <h1 className="text-xl font-bold text-[#11222B]">Your shopping cart is empty</h1>
+        <h1 className="text-xl font-bold text-[#11222B]">
+          {locale === 'bn' ? 'আপনার শপিং কার্ট খালি' : 'Your shopping cart is empty'}
+        </h1>
         <p className="text-xs text-[#5A6D78]">
-          Explore ready-stock fashion, footwear, watches, and daily essentials with nationwide Cash on Delivery.
+          {locale === 'bn'
+            ? 'সারা বাংলাদেশে ক্যাশ অন ডেলিভারিতে ফ্যাশন, জুতা, ঘড়ি ও নিত্যপ্রয়োজনীয় পণ্য দেখুন।'
+            : 'Explore ready-stock fashion, footwear, watches, and daily essentials with nationwide Cash on Delivery.'}
         </p>
         <button
           type="button"
           onClick={() => onNavigate('/products')}
           className="px-6 py-2.5 rounded-lg bg-[#06718B] text-white text-sm font-semibold hover:bg-[#055A70]"
         >
-          Start Shopping
+          {locale === 'bn' ? 'কেনাকাটা শুরু করুন' : 'Start Shopping'}
         </button>
       </div>
     );
@@ -84,8 +128,8 @@ export function CartPage({
         </button>
       </div>
 
-      <div className="grid lg:grid-cols-[minmax(0,1fr)_340px] gap-6 items-start">
-        <div className="bg-white rounded-2xl border border-[#E4EBF0] overflow-hidden">
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] gap-6 items-start min-w-0">
+        <div className="bg-white rounded-2xl border border-[#E4EBF0] overflow-hidden min-w-0">
           <div className="px-4 py-3 bg-[#F4F8FA] border-b border-[#E4EBF0] flex items-center justify-between text-xs">
             <label className="inline-flex items-center gap-2 font-semibold text-[#11222B] cursor-pointer">
               <input
@@ -152,8 +196,9 @@ export function CartPage({
                         <span className="w-9 text-center text-xs font-bold tabular-nums">{item.qty}</span>
                         <button
                           type="button"
+                          disabled={item.maxStockQty !== undefined && item.qty >= item.maxStockQty}
                           onClick={() => onUpdateQty(item.variantId, 1)}
-                          className="w-8 h-8 text-sm font-bold hover:bg-[#F4F6F8]"
+                          className="w-8 h-8 text-sm font-bold hover:bg-[#F4F6F8] disabled:opacity-40"
                           aria-label="Increase quantity"
                         >
                           +
@@ -182,7 +227,7 @@ export function CartPage({
         </div>
 
         {/* Summary Panel */}
-        <aside className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-4 lg:sticky lg:top-[116px]">
+        <aside className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-4 lg:sticky lg:top-[116px] min-w-0">
           <h2 className="text-base font-bold text-[#11222B]">Order Summary</h2>
           <div className="space-y-2 text-xs text-[#425560] tabular-nums">
             <div className="flex justify-between">
@@ -219,16 +264,25 @@ export function CartPage({
 
           <div className="space-y-1.5">
             <label htmlFor="cart-coupon" className="text-xs font-semibold text-[#11222B]">
-              Promo / Coupon Code
+              {locale === 'bn' ? 'প্রোমো / কুপন কোড' : 'Promo / Coupon Code'}
             </label>
             <input
               id="cart-coupon"
               type="text"
               value={couponInput}
               onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
-              placeholder="Enter coupon code"
+              placeholder={locale === 'bn' ? 'কুপন কোড লিখুন' : 'Enter coupon code'}
               className="w-full px-3 py-2 rounded-lg border border-[#D5DFE6] text-xs font-mono"
             />
+            {couponFeedback && (
+              <p
+                className={`text-[11px] font-medium ${
+                  couponFeedback.ok ? 'text-emerald-700' : 'text-[#CF2345]'
+                }`}
+              >
+                {couponFeedback.text}
+              </p>
+            )}
             {coupons.length > 0 && (
               <div className="flex flex-wrap gap-1.5 pt-0.5">
                 {coupons.slice(0, 3).map((c) => (

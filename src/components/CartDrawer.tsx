@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Minus, Plus, ShoppingBag, Trash2, X, ArrowRight, Truck } from 'lucide-react';
 import type { CartItem, Locale as Lang } from '../shared/types';
 
@@ -11,6 +11,7 @@ interface CartDrawerProps {
   onUpdateQty: (variantId: string, nextQty: number) => void;
   onRemoveItem: (variantId: string) => void;
   onCheckout: () => void;
+  onViewCart?: () => void;
 }
 
 export const CartDrawer: React.FC<CartDrawerProps> = ({
@@ -22,7 +23,22 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   onUpdateQty,
   onRemoveItem,
   onCheckout,
+  onViewCart,
 }) => {
+  useEffect(() => {
+    if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const subtotal = items.reduce((sum, item) => sum + item.unitPriceBdt * item.qty, 0);
@@ -221,14 +237,28 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={onCheckout}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#CF2345] px-4 py-3 text-sm font-bold text-white shadow-sm hover:bg-[#b81d3b] transition"
-            >
-              <span>{lang === 'bn' ? 'চেকআউট করুন' : 'Proceed to Checkout'}</span>
-              <ArrowRight className="h-4 w-4" />
-            </button>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={onCheckout}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#CF2345] px-4 py-3 text-sm font-bold text-white shadow-sm hover:bg-[#b81d3b] transition"
+              >
+                <span>{lang === 'bn' ? 'চেকআউট করুন' : 'Proceed to Checkout'}</span>
+                <ArrowRight className="h-4 w-4" />
+              </button>
+              {onViewCart && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onViewCart();
+                  }}
+                  className="flex w-full items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition"
+                >
+                  {lang === 'bn' ? 'সম্পূর্ণ কার্ট দেখুন' : 'View Full Cart'}
+                </button>
+              )}
+            </div>
           </div>
         )}
       </aside>

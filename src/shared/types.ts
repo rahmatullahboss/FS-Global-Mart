@@ -728,6 +728,7 @@ export interface StorefrontBootstrapPayload {
   trending: Product[];
   flashSale: Product[];
   newArrivals: Product[];
+  featuredFunnelSlug?: string;
   turnstileSiteKey?: string;
 }
 

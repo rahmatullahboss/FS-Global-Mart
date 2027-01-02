@@ -11,10 +11,11 @@ import {
   Truck,
 } from 'lucide-react';
 import { trackViewContent } from '../lib/analytics';
-import { apiHeaders } from '../lib/clientStore';
+import { apiFetch } from '../lib/clientStore';
 import { applyProductJsonLd, applySeoMeta, clearProductJsonLd } from '../lib/seo';
 import {
   buildWhatsAppOrderLink,
+  computeComboDiscountForQty,
   formatBdt,
 } from '../shared/bd';
 import { buildPublicZoneSummary, resolveDeliveryRate } from '../shared/settings';
@@ -59,7 +60,6 @@ export function ProductDetailPage({
 
   const [variantId, setVariantId] = useState('');
   const [qty, setQty] = useState(1);
-  const [selectedComboId, setSelectedComboId] = useState<string | undefined>(undefined);
   const [activeMediaIdx, setActiveMediaIdx] = useState(0);
   const [selectedDistrict, setSelectedDistrict] = useState(
     settings.delivery.homeDistrict || 'Dhaka'
@@ -78,19 +78,19 @@ export function ProductDetailPage({
     let cancelled = false;
     setLoading(true);
     setError(null);
-    fetch(`/api/v1/products/${encodeURIComponent(slug)}`)
+    apiFetch(`/api/v1/products/${encodeURIComponent(slug)}`)
       .then((res) => res.json() as Promise<ApiEnvelope<ProductPayload>>)
       .then((json) => {
         if (cancelled) return;
         if (!json.success || !json.data) {
-          setError('Product not found or removed.');
+          setError(locale === 'bn' ? 'পণ্যটি পাওয়া যায়নি।' : 'Product not found or removed.');
           setData(null);
           return;
         }
         setData(json.data);
-        setVariantId(json.data.variants[0]?.id ?? '');
+        const firstInStock = json.data.variants.find((v) => v.stockQty > 0) ?? json.data.variants[0];
+        setVariantId(firstInStock?.id ?? '');
         setQty(1);
-        setSelectedComboId(undefined);
         setActiveMediaIdx(0);
         setActiveTab('description');
         applySeoMeta({
@@ -145,21 +145,23 @@ export function ProductDetailPage({
   const variant = product.variants.find((v) => v.id === variantId) ?? product.variants[0]!;
   const title = locale === 'bn' ? product.titleBn : product.titleEn;
   const wished = wishlist.includes(product.id);
+  const totalReviewCount = product.reviewCount ?? data.reviews.length;
 
   const effectiveUnitPrice = variant.priceBdt;
   const discountPct =
     variant.compareAtBdt && variant.compareAtBdt > effectiveUnitPrice
       ? Math.round(((variant.compareAtBdt - effectiveUnitPrice) / variant.compareAtBdt) * 100)
       : 0;
-  const comboTier = selectedComboId
-    ? product.comboTiers.find((t) => t.id === selectedComboId && qty >= t.qty)
+  const computedCombo = computeComboDiscountForQty(product.comboTiers, qty);
+  const comboTier = computedCombo.comboTierId
+    ? product.comboTiers.find((t) => t.id === computedCombo.comboTierId)
     : undefined;
-  const comboDiscountBdt = comboTier?.discountBdt ?? 0;
+  const comboDiscountBdt = computedCombo.comboDiscountBdt;
   const totalPrice = Math.max(0, effectiveUnitPrice * qty - comboDiscountBdt);
   const weightKg = (variant.weightGrams * qty) / 1000;
   const isFreeDelivery = Boolean(
     product.freeDelivery ||
-      comboTier?.freeDelivery ||
+      computedCombo.freeDelivery ||
       (settings.delivery.freeDeliveryEnabled &&
         settings.delivery.freeDeliveryThresholdBdt > 0 &&
         totalPrice >= settings.delivery.freeDeliveryThresholdBdt)
@@ -182,7 +184,20 @@ export function ProductDetailPage({
     settings,
   });
 
+  const maxAllowedQty = Math.max(1, variant.stockQty);
+
+  const handleSelectVariant = (nextVariantId: string) => {
+    setVariantId(nextVariantId);
+    const nextVar = product.variants.find((v) => v.id === nextVariantId);
+    if (nextVar) {
+      setQty((prev) => Math.max(1, Math.min(prev, Math.max(1, nextVar.stockQty))));
+    }
+  };
+
   const handleAdd = (buyNow: boolean) => {
+    if (variant.stockQty <= 0) return;
+    const clampedQty = Math.max(1, Math.min(qty, variant.stockQty));
+    const itemCombo = computeComboDiscountForQty(product.comboTiers, clampedQty);
     onAddToCart(
       {
         productId: product.id,
@@ -195,12 +210,14 @@ export function ProductDetailPage({
         visualPreset: product.visualPreset,
         unitPriceBdt: effectiveUnitPrice,
         costPriceBdt: variant.costPriceBdt,
-        qty,
+        qty: clampedQty,
+        maxStockQty: variant.stockQty,
         weightGrams: variant.weightGrams,
         availability: product.availability,
-        freeDelivery: Boolean(product.freeDelivery || comboTier?.freeDelivery),
-        comboTierId: comboTier?.id,
-        comboDiscountBdt,
+        freeDelivery: Boolean(product.freeDelivery || itemCombo.freeDelivery),
+        comboTierId: itemCombo.comboTierId,
+        comboDiscountBdt: itemCombo.comboDiscountBdt,
+        comboTiers: product.comboTiers,
         selected: true,
       },
       buyNow
@@ -216,9 +233,8 @@ export function ProductDetailPage({
     setRevBusy(true);
     setRevMsg(null);
     try {
-      const res = await fetch(`/api/v1/products/${encodeURIComponent(product.slug)}/reviews`, {
+      const res = await apiFetch(`/api/v1/products/${encodeURIComponent(product.slug)}/reviews`, {
         method: 'POST',
-        headers: apiHeaders(),
         body: JSON.stringify({ authorName: revName, rating: revRating, comment: revComment }),
       });
       const json = (await res.json()) as ApiEnvelope<{
@@ -296,9 +312,9 @@ export function ProductDetailPage({
       </nav>
 
       {/* Main 2-Column PDP Card */}
-      <div className="grid lg:grid-cols-[440px_minmax(0,1fr)] gap-6 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-[440px_minmax(0,1fr)] gap-6 items-start min-w-0">
         {/* Left Gallery */}
-        <div className="bg-white rounded-2xl border border-[#E4EBF0] p-4 space-y-3 lg:sticky lg:top-[116px]">
+        <div className="bg-white rounded-2xl border border-[#E4EBF0] p-4 space-y-3 lg:sticky lg:top-[116px] min-w-0">
           {(() => {
             const gallery =
               product.media && product.media.length > 0
@@ -314,6 +330,7 @@ export function ProductDetailPage({
                     src={activeMedia?.url ?? product.imageUrl}
                     alt={activeMedia?.altText || title}
                     preset={product.visualPreset}
+                    priority
                   />
                   <button
                     type="button"
@@ -368,11 +385,17 @@ export function ProductDetailPage({
                   <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
                   {product.ratingAvg.toFixed(1)}
                 </span>
-                <span>({data.reviews.length} reviews)</span>
+                <span>
+                  ({totalReviewCount} {locale === 'bn' ? 'রিভিউ' : 'reviews'})
+                </span>
                 <span>·</span>
-                <span>{product.soldCount.toLocaleString()} sold</span>
+                <span>
+                  {product.soldCount.toLocaleString()} {locale === 'bn' ? 'বিক্রি' : 'sold'}
+                </span>
                 <span>·</span>
-                <span>{product.repurchasePct}% repeat buyers</span>
+                <span>
+                  {product.repurchasePct}% {locale === 'bn' ? 'রিপিট ক্রেতা' : 'repeat buyers'}
+                </span>
               </div>
             </div>
 
@@ -417,45 +440,55 @@ export function ProductDetailPage({
                 </span>
               </div>
               <div className="flex flex-wrap gap-2">
-                {product.variants.map((v) => (
-                  <button
-                    key={v.id}
-                    type="button"
-                    onClick={() => setVariantId(v.id)}
-                    className={`px-3.5 py-2 rounded-lg border text-xs font-medium transition-colors ${
-                      v.id === variant.id
-                        ? 'bg-[#E6F4F7] border-[#06718B] text-[#06718B] font-semibold'
-                        : 'bg-white border-[#D5DFE6] text-[#2B3E48] hover:border-[#06718B]/50'
-                    }`}
-                  >
-                    {v.label}
-                  </button>
-                ))}
+                {product.variants.map((v) => {
+                  const isOos = v.stockQty <= 0;
+                  return (
+                    <button
+                      key={v.id}
+                      type="button"
+                      onClick={() => handleSelectVariant(v.id)}
+                      className={`px-3.5 py-2 rounded-lg border text-xs font-medium transition-colors ${
+                        v.id === variant.id
+                          ? 'bg-[#E6F4F7] border-[#06718B] text-[#06718B] font-semibold'
+                          : isOos
+                            ? 'bg-[#F8FAFB] border-[#E4EBF0] text-[#9AA9B3] line-through'
+                            : 'bg-white border-[#D5DFE6] text-[#2B3E48] hover:border-[#06718B]/50'
+                      }`}
+                    >
+                      {v.label}
+                      {isOos ? (locale === 'bn' ? ' (স্টক শেষ)' : ' (Out)') : ''}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
             {/* Combo Offers */}
             {product.comboTiers.length > 1 && (
               <div className="space-y-2">
-                <div className="text-xs font-bold text-[#11222B]">Bundle / Combo Offers</div>
+                <div className="text-xs font-bold text-[#11222B]">
+                  {locale === 'bn' ? 'বান্ডেল / কম্বো অফার' : 'Bundle / Combo Offers'}
+                </div>
                 <div className="flex flex-wrap gap-2">
-                  {product.comboTiers.map((tier) => (
-                    <button
-                      key={tier.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedComboId(tier.id);
-                        setQty(Math.max(1, tier.qty));
-                      }}
-                      className={`px-3 py-2 rounded-lg border text-xs transition-colors ${
-                        selectedComboId === tier.id
-                          ? 'bg-[#FEF2F4] border-[#CF2345] text-[#CF2345] font-semibold'
-                          : 'bg-white border-[#D5DFE6] text-[#425560] hover:border-[#CF2345]/50'
-                      }`}
-                    >
-                      {locale === 'bn' ? tier.titleBn : tier.titleEn}
-                    </button>
-                  ))}
+                  {product.comboTiers.map((tier) => {
+                    const isActive = comboTier?.id === tier.id;
+                    const disabled = variant.stockQty > 0 && tier.qty > variant.stockQty;
+                    return (
+                      <button
+                        key={tier.id}
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => setQty(Math.max(1, Math.min(maxAllowedQty, tier.qty)))}
+                        className={`px-3 py-2 rounded-lg border text-xs transition-colors disabled:opacity-45 ${
+                          isActive
+                            ? 'bg-[#FEF2F4] border-[#CF2345] text-[#CF2345] font-semibold'
+                            : 'bg-white border-[#D5DFE6] text-[#425560] hover:border-[#CF2345]/50'
+                        }`}
+                      >
+                        {locale === 'bn' ? tier.titleBn : tier.titleEn}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -527,16 +560,21 @@ export function ProductDetailPage({
                   <input
                     type="number"
                     min={1}
-                    max={variant.stockQty || 100}
+                    max={maxAllowedQty}
                     value={qty}
-                    onChange={(e) => setQty(Math.max(1, Number(e.target.value) || 1))}
+                    onChange={(e) => {
+                      const parsed = Number(e.target.value);
+                      const next = Number.isFinite(parsed) ? Math.floor(parsed) : 1;
+                      setQty(Math.max(1, Math.min(maxAllowedQty, next)));
+                    }}
                     aria-label="Quantity"
                     className="w-14 h-10 text-center text-sm font-bold tabular-nums focus:outline-none"
                   />
                   <button
                     type="button"
-                    onClick={() => setQty((q) => Math.min(Math.max(1, variant.stockQty), q + 1))}
-                    className="w-10 h-10 text-base font-bold hover:bg-[#F4F6F8]"
+                    disabled={qty >= maxAllowedQty}
+                    onClick={() => setQty((q) => Math.min(maxAllowedQty, q + 1))}
+                    className="w-10 h-10 text-base font-bold hover:bg-[#F4F6F8] disabled:opacity-40"
                     aria-label="Increase quantity"
                   >
                     +
@@ -639,9 +677,21 @@ export function ProductDetailPage({
         <div className="flex border-b border-[#E4EBF0] overflow-x-auto">
           {(
             [
-              { id: 'description', label: 'Description & Specifications' },
-              { id: 'reviews', label: `Customer Reviews (${data.reviews.length})` },
-              { id: 'shipping', label: 'Delivery, Exchange & Size Guide' },
+              {
+                id: 'description',
+                label: locale === 'bn' ? 'বিবরণ ও স্পেসিফিকেশন' : 'Description & Specifications',
+              },
+              {
+                id: 'reviews',
+                label:
+                  locale === 'bn'
+                    ? `ক্রেতাদের রিভিউ (${totalReviewCount})`
+                    : `Customer Reviews (${totalReviewCount})`,
+              },
+              {
+                id: 'shipping',
+                label: locale === 'bn' ? 'ডেলিভারি, এক্সচেঞ্জ ও সাইজ গাইড' : 'Delivery, Exchange & Size Guide',
+              },
             ] as const
           ).map((tab) => (
             <button
@@ -683,8 +733,8 @@ export function ProductDetailPage({
           )}
 
           {activeTab === 'reviews' && (
-            <div className="grid lg:grid-cols-[minmax(0,1fr)_360px] gap-6">
-              <div className="space-y-3">
+            <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] gap-6 min-w-0">
+              <div className="space-y-3 min-w-0">
                 {data.reviews.length === 0 ? (
                   <p className="text-sm text-[#5A6D78]">
                     No reviews yet for this item. Be the first buyer to share feedback.
@@ -800,10 +850,10 @@ export function ProductDetailPage({
                     <table className="w-full max-w-xl border border-[#E4EBF0] text-xs tabular-nums">
                       <thead className="bg-[#F4F8FA] text-[#11222B]">
                         <tr>
-                          <th className="px-3 py-2 text-left">Size</th>
-                          <th className="px-3 py-2 text-left">Measure 1</th>
-                          <th className="px-3 py-2 text-left">Measure 2</th>
-                          <th className="px-3 py-2 text-left">Inches</th>
+                          <th className="px-3 py-2 text-left">{locale === 'bn' ? 'সাইজ' : 'Size'}</th>
+                          <th className="px-3 py-2 text-left">{locale === 'bn' ? 'চেস্ট (সেমি)' : 'Chest (cm)'}</th>
+                          <th className="px-3 py-2 text-left">{locale === 'bn' ? 'দৈর্ঘ্য (সেমি)' : 'Length (cm)'}</th>
+                          <th className="px-3 py-2 text-left">{locale === 'bn' ? 'চেস্ট (ইঞ্চি)' : 'Chest (in)'}</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#EEF3F6]">
@@ -828,7 +878,9 @@ export function ProductDetailPage({
       {/* Related Products */}
       {data.relatedProducts.length > 0 && (
         <section className="space-y-3">
-          <h2 className="text-lg font-bold text-[#11222B]">Related Products</h2>
+          <h2 className="text-lg font-bold text-[#11222B]">
+            {locale === 'bn' ? 'সম্পর্কিত পণ্য' : 'Related Products'}
+          </h2>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
             {data.relatedProducts.map((rel) => (
               <ProductCard
@@ -843,6 +895,43 @@ export function ProductDetailPage({
           </div>
         </section>
       )}
+
+      {/* Mobile Sticky Action Bar */}
+      <div className="lg:hidden fixed bottom-16 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-[#E4EBF0] px-4 py-2.5 shadow-[0_-4px_12px_rgba(17,34,43,0.08)]">
+        <div className="flex items-center gap-2.5">
+          <div className="min-w-0">
+            <div className="text-[10px] text-[#6B7E89] leading-none">
+              {locale === 'bn' ? 'মোট' : 'Total'}
+            </div>
+            <div className="text-base font-bold text-[#CF2345] tabular-nums leading-tight">
+              {formatBdt(totalPrice)}
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={variant.stockQty <= 0}
+            onClick={() => handleAdd(false)}
+            className="flex-1 h-10 rounded-xl bg-[#06718B] text-white text-xs font-semibold hover:bg-[#055A70] disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
+          >
+            <ShoppingBag className="w-3.5 h-3.5" />
+            {variant.stockQty <= 0
+              ? locale === 'bn'
+                ? 'স্টক শেষ'
+                : 'Out of Stock'
+              : locale === 'bn'
+                ? 'কার্টে যোগ'
+                : 'Add to Cart'}
+          </button>
+          <button
+            type="button"
+            disabled={variant.stockQty <= 0}
+            onClick={() => handleAdd(true)}
+            className="flex-1 h-10 rounded-xl bg-[#CF2345] text-white text-xs font-semibold hover:bg-[#B21D3A] disabled:opacity-50"
+          >
+            {locale === 'bn' ? 'এখনই কিনুন' : 'Buy Now'}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

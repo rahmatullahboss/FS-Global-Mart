@@ -54,10 +54,18 @@ export async function ensureAdditiveSchema(pool: Pool): Promise<void> {
       ALTER TABLE admin_users
         ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
     `);
+    await pool.query(`
+      ALTER TABLE orders
+        ADD COLUMN IF NOT EXISTS customer_id TEXT;
+    `);
+    await pool.query(`
+      CREATE INDEX IF NOT EXISTS orders_customer_id_created_idx
+        ON orders (customer_id, created_at);
+    `);
     await pool
       .query(
         `INSERT INTO schema_migrations (filename)
-         VALUES ('0001_admin_v1_barcode_and_inquiries.sql'), ('0002_admin_staff_permissions.sql')
+         VALUES ('0001_admin_v1_barcode_and_inquiries.sql'), ('0002_admin_staff_permissions.sql'), ('0003_storefront_customer_orders.sql')
          ON CONFLICT (filename) DO NOTHING`
       )
       .catch(() => {

@@ -1,7 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+} from 'react';
 import {
   Baby,
-  BookOpen,
   Briefcase,
   Camera,
   ChevronRight,
@@ -12,7 +19,6 @@ import {
   Heart,
   Home,
   Languages,
-  LayoutDashboard,
   Menu,
   Search,
   Shirt,
@@ -23,14 +29,12 @@ import {
   X,
 } from 'lucide-react';
 import { AccountPage } from './components/AccountPage';
-import { AdminCommandCenter } from './components/AdminCommandCenter';
 import { CartDrawer } from './components/CartDrawer';
 import { CartPage } from './components/CartPage';
 import { CategoriesPage } from './components/CategoriesPage';
 import { CheckoutPage } from './components/CheckoutPage';
-import { DocsHubView } from './components/DocsHubView';
 import { HomePage } from './components/HomePage';
-import { AboutPage, ContactPage, PolicyPage } from './components/InfoPages';
+import { AboutPage, ContactPage, NotFoundPage, PolicyPage } from './components/InfoPages';
 import { LandingFunnelView } from './components/LandingFunnelView';
 import { OrderTrackingView } from './components/OrderTrackingView';
 import { ProductDetailPage } from './components/ProductDetailPage';
@@ -44,12 +48,8 @@ import {
   trackPageView,
   trackPurchase,
 } from './lib/analytics';
-import {
-  apiHeaders,
-  getAuthToken,
-  loadPersistedCart,
-  savePersistedCart,
-} from './lib/clientStore';
+import { apiFetch, loadPersistedCart, savePersistedCart } from './lib/clientStore';
+import { t } from './lib/i18n';
 import { useAppRouter } from './lib/router';
 import { applySeoMeta } from './lib/seo';
 import { computeComboDiscountForQty, formatBdt } from './shared/bd';
@@ -68,6 +68,13 @@ import type {
   VideoReel,
 } from './shared/types';
 
+const AdminCommandCenter = lazy(() =>
+  import('./components/AdminCommandCenter').then((m) => ({ default: m.AdminCommandCenter }))
+);
+const DocsHubView = lazy(() =>
+  import('./components/DocsHubView').then((m) => ({ default: m.DocsHubView }))
+);
+
 interface BootstrapPayload {
   heroBannerUrl?: string;
   heroSlides: HeroSlide[];
@@ -80,6 +87,19 @@ interface BootstrapPayload {
   coupons: CouponItem[];
   settings?: StoreSettings;
   featuredFunnelSlug?: string;
+  turnstileSiteKey?: string | null;
+}
+
+const LOCALE_STORAGE_KEY = 'fsg_locale';
+
+function loadInitialLocale(): Locale {
+  try {
+    const saved = localStorage.getItem(LOCALE_STORAGE_KEY);
+    if (saved === 'bn' || saved === 'en') return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return 'en';
 }
 
 function CategoryIcon({ iconKey }: { iconKey: CategoryItem['iconKey'] }) {
@@ -110,7 +130,7 @@ function CategoryIcon({ iconKey }: { iconKey: CategoryItem['iconKey'] }) {
 
 export default function App() {
   const { route, pathname, navigate } = useAppRouter();
-  const [locale, setLocale] = useState<Locale>('en');
+  const [locale, setLocale] = useState<Locale>(() => loadInitialLocale());
 
   const [slides, setSlides] = useState<HeroSlide[]>([]);
   const [videoReels, setVideoReels] = useState<VideoReel[]>([]);
@@ -118,6 +138,8 @@ export default function App() {
   const [products, setProducts] = useState<Product[]>([]);
   const [coupons, setCoupons] = useState<CouponItem[]>([]);
   const [settings, setSettings] = useState<StoreSettings>(DEFAULT_STORE_SETTINGS);
+  const [featuredFunnelSlug, setFeaturedFunnelSlug] = useState<string>('royal-cotton-panjabi');
+  const [turnstileSiteKey, setTurnstileSiteKey] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -128,6 +150,8 @@ export default function App() {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searchMatches, setSearchMatches] = useState<Product[]>([]);
+  const [searchTotal, setSearchTotal] = useState(0);
+  const [searchLoading, setSearchLoading] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [cartDrawerOpen, setCartDrawerOpen] = useState(false);
@@ -137,13 +161,23 @@ export default function App() {
   const [imgSearchHint, setImgSearchHint] = useState('');
   const [imgSearchMatches, setImgSearchMatches] = useState<Product[]>([]);
   const [imgSearchFileLabel, setImgSearchFileLabel] = useState<string | null>(null);
+  const [imgSearchPreviewUrl, setImgSearchPreviewUrl] = useState<string | null>(null);
 
   const searchWrapRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+    } catch {
+      // ignore storage errors
+    }
+    document.documentElement.lang = locale;
+  }, [locale]);
+
   const loadBootstrap = useCallback(async () => {
     try {
-      const res = await fetch('/api/v1/storefront/bootstrap', { credentials: 'include' });
+      const res = await apiFetch('/api/v1/storefront/bootstrap');
       const json = (await res.json()) as ApiEnvelope<BootstrapPayload> | BootstrapPayload;
       const payload =
         'data' in json && json.data ? json.data : (json as BootstrapPayload);
@@ -161,11 +195,20 @@ export default function App() {
           curatedMap.set(p.id, p);
         }
       }
-      setProducts(Array.from(curatedMap.values()));
+      const combinedProducts = Array.from(curatedMap.values());
+      setProducts(combinedProducts);
       setCoupons(payload.coupons ?? []);
       if (payload.settings) {
         setSettings(payload.settings);
       }
+      if (payload.turnstileSiteKey !== undefined) {
+        setTurnstileSiteKey(payload.turnstileSiteKey ?? null);
+      }
+      const derivedFunnel =
+        payload.featuredFunnelSlug ||
+        combinedProducts.find((p) => (p.comboTiers?.length ?? 0) > 1)?.slug ||
+        'royal-cotton-panjabi';
+      setFeaturedFunnelSlug(derivedFunnel);
       setLoadError(null);
     } catch {
       setLoadError('Unable to reach FS Global Mart API.');
@@ -176,7 +219,7 @@ export default function App() {
 
   const loadWishlist = useCallback(async () => {
     try {
-      const res = await fetch('/api/v1/wishlist', { headers: apiHeaders() });
+      const res = await apiFetch('/api/v1/wishlist');
       const json = (await res.json()) as ApiEnvelope<{ productIds: string[] }>;
       if (json.success && Array.isArray(json.data?.productIds)) {
         setWishlist(json.data.productIds);
@@ -186,55 +229,168 @@ export default function App() {
     }
   }, []);
 
+  // Always check /api/v1/account on startup so HttpOnly cookie sessions survive refresh
   useEffect(() => {
     void loadBootstrap();
     void loadWishlist();
-    if (getAuthToken()) {
-      fetch('/api/v1/account', { headers: apiHeaders() })
-        .then((r) => r.json() as Promise<ApiEnvelope<{ user: UserAccount }>>)
-        .then((json) => {
-          if (json.success && json.data) setUser(json.data.user);
-        })
-        .catch(() => {});
-    }
+    apiFetch('/api/v1/account')
+      .then((r) => {
+        if (r.status === 401) {
+          setUser(null);
+          return null;
+        }
+        return r.json() as Promise<ApiEnvelope<{ user: UserAccount }>>;
+      })
+      .then((json) => {
+        if (json?.success && json.data?.user) {
+          setUser(json.data.user);
+        }
+      })
+      .catch(() => undefined);
   }, [loadBootstrap, loadWishlist]);
 
   useEffect(() => {
     savePersistedCart(cartItems);
   }, [cartItems]);
 
+  // Outside click & Escape dismissal for search dropdown
   useEffect(() => {
-    if (route.name !== 'product') {
-      applySeoMeta({
-        title: settings.policies.metaTitle || `${settings.store.storeName} — Online Shopping Bangladesh`,
-        description:
-          settings.policies.metaDescription ||
-          'Authentic products with fast Cash on Delivery across all 64 districts of Bangladesh.',
-        canonicalPath: window.location.pathname,
-        imageUrl: settings.store.logoUrl || undefined,
-      });
+    if (!searchFocused) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (searchWrapRef.current && !searchWrapRef.current.contains(e.target as Node)) {
+        setSearchFocused(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSearchFocused(false);
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [searchFocused]);
+
+  // Escape & body scroll lock for mobile menu and image search modal
+  useEffect(() => {
+    if (!mobileMenuOpen && !imageSearchOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileMenuOpen(false);
+        setImageSearchOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [mobileMenuOpen, imageSearchOpen]);
+
+  // Cleanup preview object URL
+  useEffect(() => {
+    return () => {
+      if (imgSearchPreviewUrl) URL.revokeObjectURL(imgSearchPreviewUrl);
+    };
+  }, [imgSearchPreviewUrl]);
+
+  // Route-specific SEO metadata (ProductDetailPage & LandingFunnelView manage their own)
+  useEffect(() => {
+    if (route.name === 'product' || route.name === 'funnel') return;
+    const brand = settings.store.storeName || 'FS Global Mart';
+    const defaultDesc =
+      settings.policies.metaDescription ||
+      'Authentic products with fast Cash on Delivery across all 64 districts of Bangladesh.';
+    let title = settings.policies.metaTitle || `${brand} — Online Shopping Bangladesh`;
+    let description = defaultDesc;
+
+    if (route.name === 'categories') {
+      title = `All Categories — ${brand}`;
+    } else if (route.name === 'shop') {
+      const cat = route.categorySlug
+        ? categories.find((c) => c.slug === route.categorySlug)
+        : undefined;
+      title = route.query
+        ? `Search "${route.query}" — ${brand}`
+        : cat
+          ? `${cat.nameEn} — ${brand}`
+          : `Shop All Products — ${brand}`;
+    } else if (route.name === 'cart') {
+      title = `Shopping Cart — ${brand}`;
+    } else if (route.name === 'checkout') {
+      title = `Checkout — ${brand}`;
+    } else if (route.name === 'wishlist') {
+      title = `My Wishlist — ${brand}`;
+    } else if (route.name === 'account') {
+      title = `My Account — ${brand}`;
+    } else if (route.name === 'track') {
+      title = `Track Your Order — ${brand}`;
+      description = 'Track your FS Global Mart parcel status and courier updates across Bangladesh.';
+    } else if (route.name === 'about') {
+      title = `About Us — ${brand}`;
+    } else if (route.name === 'contact') {
+      title = `Contact Us — ${brand}`;
+    } else if (route.name === 'policy') {
+      title =
+        route.type === 'privacy'
+          ? `Privacy Policy — ${brand}`
+          : route.type === 'refund'
+            ? `Return & Refund Policy — ${brand}`
+            : `Terms & Conditions — ${brand}`;
+    } else if (route.name === 'not_found') {
+      title = `Page Not Found — ${brand}`;
     }
-  }, [route.name, settings.policies.metaTitle, settings.policies.metaDescription, settings.store.storeName, settings.store.logoUrl]);
+
+    applySeoMeta({
+      title,
+      description,
+      canonicalPath: window.location.pathname,
+      imageUrl: settings.store.logoUrl || undefined,
+    });
+  }, [
+    route,
+    categories,
+    settings.policies.metaTitle,
+    settings.policies.metaDescription,
+    settings.store.storeName,
+    settings.store.logoUrl,
+  ]);
 
   // Server-side instant search with debouncing & AbortController (Meilisearch + PG fallback)
   useEffect(() => {
     const q = searchQuery.trim();
     if (q.length < 2) {
       setSearchMatches([]);
+      setSearchTotal(0);
+      setSearchLoading(false);
       return;
     }
     const controller = new AbortController();
+    setSearchLoading(true);
     const timer = setTimeout(async () => {
       try {
-        const res = await fetch(`/api/v1/search?q=${encodeURIComponent(q)}&limit=8`, {
+        const res = await apiFetch(`/api/v1/search?q=${encodeURIComponent(q)}&limit=8`, {
           signal: controller.signal,
         });
         const json = await res.json();
-        const items = json?.data?.items ?? json?.items ?? (Array.isArray(json?.data) ? json.data : []);
-        if (Array.isArray(items)) setSearchMatches(items);
+        const items =
+          json?.data?.items ?? json?.items ?? (Array.isArray(json?.data) ? json.data : []);
+        const total = json?.meta?.total ?? json?.data?.total ?? (Array.isArray(items) ? items.length : 0);
+        if (Array.isArray(items)) {
+          setSearchMatches(items);
+          setSearchTotal(total);
+        }
       } catch (err) {
         if ((err as { name?: string })?.name !== 'AbortError') {
           setSearchMatches([]);
+          setSearchTotal(0);
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setSearchLoading(false);
         }
       }
     }, 200);
@@ -247,14 +403,12 @@ export default function App() {
   const totalCartCount = cartItems.reduce((sum, i) => sum + i.qty, 0);
 
   const handleToggleWishlist = async (productId: string) => {
-    // Optimistic update then sync to server
     setWishlist((prev) =>
       prev.includes(productId) ? prev.filter((id) => id !== productId) : [...prev, productId]
     );
     try {
-      const res = await fetch('/api/v1/wishlist/toggle', {
+      const res = await apiFetch('/api/v1/wishlist/toggle', {
         method: 'POST',
-        headers: apiHeaders(),
         body: JSON.stringify({ productId }),
       });
       const json = (await res.json()) as ApiEnvelope<{ productIds: string[] }>;
@@ -283,7 +437,7 @@ export default function App() {
           selected: true,
           comboDiscountBdt: tiers
             ? computeComboDiscountForQty(tiers, nextQty).comboDiscountBdt
-            : (existing.comboDiscountBdt ?? 0) + (incoming.comboDiscountBdt ?? 0),
+            : incoming.comboDiscountBdt ?? existing.comboDiscountBdt ?? 0,
         };
         return next;
       }
@@ -363,19 +517,30 @@ export default function App() {
     void loadBootstrap();
   };
 
+  // Landing funnel orders do NOT wipe the customer's main shopping cart
+  const handleFunnelOrderPlaced = (order: OrderRecord) => {
+    trackPurchase(order);
+    void loadBootstrap();
+  };
+
   const runImageSearch = async (filename: string, hint: string) => {
-    const res = await fetch('/api/v1/search/image', {
-      method: 'POST',
-      headers: apiHeaders(),
-      body: JSON.stringify({ filename, hint }),
-    });
-    const json = (await res.json()) as ApiEnvelope<Product[]>;
-    if (json.success && json.data) setImgSearchMatches(json.data);
+    try {
+      const res = await apiFetch('/api/v1/search/image', {
+        method: 'POST',
+        body: JSON.stringify({ filename, hint }),
+      });
+      const json = (await res.json()) as ApiEnvelope<Product[]>;
+      if (json.success && json.data) setImgSearchMatches(json.data);
+    } catch {
+      // ignore
+    }
   };
 
   const handleImageFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (imgSearchPreviewUrl) URL.revokeObjectURL(imgSearchPreviewUrl);
+    setImgSearchPreviewUrl(URL.createObjectURL(file));
     setImgSearchFileLabel(file.name);
     setImageSearchOpen(true);
     void runImageSearch(file.name, imgSearchHint);
@@ -387,30 +552,36 @@ export default function App() {
     navigate(q ? `/products?q=${encodeURIComponent(q)}` : '/products');
   };
 
-  const funnelProduct =
-    route.name === 'funnel'
-      ? products.find((p) => p.slug === route.slug) ?? products[0]
-      : products.find((p) => p.slug === 'royal-cotton-panjabi') ?? products[0];
+  const funnelInitialProduct =
+    route.name === 'funnel' ? products.find((p) => p.slug === route.slug) ?? null : null;
 
   const isSidebarCategoryActive = (slug: string) =>
     route.name === 'shop' && route.categorySlug === slug;
 
   if (route.name === 'admin') {
     return (
-      <AdminCommandCenter
-        settings={settings}
-        storeName={settings.store.storeName}
-        storeLogoUrl={settings.store.logoUrl}
-        onNavigateStorefront={() => navigate('/')}
-        onCatalogChanged={() => void loadBootstrap()}
-        onSettingsChanged={(next) => setSettings(next)}
-      />
+      <Suspense
+        fallback={
+          <div className="min-h-screen flex items-center justify-center bg-[#F4F6F8] text-sm text-[#5A6D78]">
+            Loading Admin Console...
+          </div>
+        }
+      >
+        <AdminCommandCenter
+          settings={settings}
+          storeName={settings.store.storeName}
+          storeLogoUrl={settings.store.logoUrl}
+          onNavigateStorefront={() => navigate('/')}
+          onCatalogChanged={() => void loadBootstrap()}
+          onSettingsChanged={(next) => setSettings(next)}
+        />
+      </Suspense>
     );
   }
 
   return (
     <div className="min-h-screen flex bg-[#F4F6F8] text-[#11222B]">
-      {/* Persistent Desktop Left Category Rail (Signature SkyBuyBD shell) */}
+      {/* Persistent Desktop Left Category Rail */}
       <aside className="hidden lg:flex flex-col w-[212px] shrink-0 bg-white border-r border-[#E4EBF0] sticky top-0 h-screen z-30 no-print">
         <a
           href="/"
@@ -495,26 +666,26 @@ export default function App() {
             className="flex flex-col items-center justify-center gap-1 py-2 rounded-lg bg-[#F4F8FA] hover:bg-[#E6F4F7] text-[11px] font-medium text-[#11222B]"
           >
             <Headphones className="w-4 h-4 text-[#06718B]" />
-            <span>Support</span>
+            <span>{t(locale, 'Support', 'সাপোর্ট')}</span>
           </a>
         </div>
       </aside>
 
       {/* Main Content Shell */}
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="flex-1 min-w-0 max-w-full flex flex-col">
         {settings.policies.announcementBarEnabled && settings.policies.announcementBarText && (
           <div className="bg-[#CF2345] text-white text-xs font-semibold text-center px-4 py-1.5 no-print">
             {settings.policies.announcementBarText}
           </div>
         )}
         {/* Ocean-Teal Top Header */}
-        <header className="sticky top-0 z-30 bg-[#06718B] text-white px-4 lg:px-6 py-2.5 sm:py-0 sm:h-16 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 sm:gap-4 no-print shadow-sm">
-          <div className="flex items-center gap-2 shrink-0 order-1">
+        <header className="sticky top-0 z-30 w-full bg-[#06718B] text-white px-4 lg:px-6 py-2.5 sm:py-0 sm:h-16 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 sm:gap-4 no-print shadow-sm">
+          <div className="flex items-center gap-2 min-w-0 order-1">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Open categories menu"
-              className="lg:hidden p-2 -ml-1 rounded-full hover:bg-white/10"
+              className="lg:hidden p-2 -ml-1 rounded-full hover:bg-white/10 shrink-0"
             >
               <Menu className="w-5 h-5" />
             </button>
@@ -524,13 +695,13 @@ export default function App() {
                 e.preventDefault();
                 navigate('/');
               }}
-              className="lg:hidden font-display text-lg font-bold tracking-tight whitespace-nowrap shrink-0"
+              className="lg:hidden font-display text-lg font-bold tracking-tight whitespace-nowrap truncate"
             >
               {settings.store.storeName}
             </a>
           </div>
 
-          {/* Search Pill + File Upload Image Search */}
+          {/* Search Pill + Visual Search */}
           <div
             ref={searchWrapRef}
             className="relative w-full sm:w-auto sm:flex-1 max-w-xl flex items-center gap-2 order-3 sm:order-2"
@@ -569,12 +740,24 @@ export default function App() {
               {searchFocused && searchQuery.trim().length > 0 && (
                 <div className="absolute left-0 right-0 top-12 bg-white text-[#11222B] rounded-2xl shadow-xl border border-[#E4EBF0] overflow-hidden z-40">
                   <div className="px-4 py-2 bg-[#F4F8FA] text-[11px] font-medium text-[#5A6D78] flex justify-between">
-                    <span>Banglish Instant Search</span>
-                    <span className="tabular-nums">{searchMatches.length} results</span>
+                    <span>{t(locale, 'Instant Search', 'তাৎক্ষণিক অনুসন্ধান')}</span>
+                    <span className="tabular-nums">
+                      {searchLoading
+                        ? t(locale, 'Searching...', 'খোঁজা হচ্ছে...')
+                        : `${searchTotal} ${t(locale, 'results', 'ফলাফল')}`}
+                    </span>
                   </div>
-                  {searchMatches.length === 0 ? (
+                  {searchLoading ? (
                     <div className="p-4 text-xs text-[#5A6D78]">
-                      No products matched "{searchQuery}". Try "panjabi", "ghori", "juta", or "bag".
+                      {t(locale, 'Looking up products...', 'পণ্য খোঁজা হচ্ছে...')}
+                    </div>
+                  ) : searchMatches.length === 0 ? (
+                    <div className="p-4 text-xs text-[#5A6D78]">
+                      {t(
+                        locale,
+                        `No products matched "${searchQuery}". Try "panjabi", "ghori", "juta", or "bag".`,
+                        `"${searchQuery}" এর সাথে কোনো পণ্য মেলেনি।`
+                      )}
                     </div>
                   ) : (
                     <div className="max-h-72 overflow-y-auto divide-y divide-[#EEF3F6]">
@@ -608,7 +791,7 @@ export default function App() {
                         onClick={submitSearch}
                         className="w-full py-2.5 text-xs font-semibold text-[#06718B] hover:bg-[#E6F4F7]"
                       >
-                        View all {searchMatches.length} results
+                        {t(locale, `View all ${searchTotal} results`, `সব ${searchTotal}টি ফলাফল দেখুন`)}
                       </button>
                     </div>
                   )}
@@ -631,13 +814,13 @@ export default function App() {
                 if (imgSearchMatches.length === 0) void runImageSearch('', '');
               }}
               aria-label="Visual image search"
-              className="hidden sm:flex w-10 h-10 rounded-full bg-white text-[#06718B] items-center justify-center hover:bg-[#E6F4F7] transition-colors shrink-0"
+              className="flex w-10 h-10 rounded-full bg-white text-[#06718B] items-center justify-center hover:bg-[#E6F4F7] transition-colors shrink-0"
             >
               <Camera className="w-4 h-4" />
             </button>
           </div>
 
-          {/* Right Circular Action Buttons matching SkyBuyBD (/cart, /wishlist, /account) */}
+          {/* Right Circular Action Buttons */}
           <div className="flex items-center gap-2 shrink-0 order-2 sm:order-3">
             <a
               href="/wishlist"
@@ -690,7 +873,7 @@ export default function App() {
               { path: '/products', label: locale === 'bn' ? 'সব পণ্য' : 'Shop All', active: route.name === 'shop' },
               { path: '/categories', label: locale === 'bn' ? 'ক্যাটাগরি' : 'Categories', active: route.name === 'categories' },
               { path: '/track', label: locale === 'bn' ? 'অর্ডার ট্র্যাক' : 'Track Order', active: route.name === 'track' },
-              { path: '/lp/royal-cotton-panjabi', label: locale === 'bn' ? 'কম্বো অফার' : 'Combo Offer', active: route.name === 'funnel' },
+              { path: `/lp/${featuredFunnelSlug}`, label: locale === 'bn' ? 'কম্বো অফার' : 'Combo Offer', active: route.name === 'funnel' },
             ].map((nav) => (
               <a
                 key={nav.path}
@@ -743,6 +926,7 @@ export default function App() {
               products={products}
               wishlist={wishlist}
               loading={loading}
+              settings={settings}
               onToggleWishlist={handleToggleWishlist}
               onNavigate={navigate}
             />
@@ -808,6 +992,8 @@ export default function App() {
               settings={settings}
               initialCoupon={checkoutCoupon}
               user={user}
+              locale={locale}
+              turnstileSiteKey={turnstileSiteKey}
               onOrderPlaced={handleOrderPlaced}
               onNavigate={navigate}
             />
@@ -828,35 +1014,59 @@ export default function App() {
             <AccountPage
               tab={route.tab}
               user={user}
+              locale={locale}
+              turnstileSiteKey={turnstileSiteKey}
               onUserChange={setUser}
               onNavigate={navigate}
             />
           )}
 
           {route.name === 'track' && (
-            <OrderTrackingView user={user} onNavigate={navigate} />
+            <OrderTrackingView
+              initialOrderNo={route.orderNo}
+              locale={locale}
+              user={user}
+              onNavigate={navigate}
+            />
           )}
 
-          {route.name === 'funnel' && funnelProduct && (
+          {route.name === 'funnel' && (
             <LandingFunnelView
-              product={funnelProduct}
+              slug={route.slug}
+              initialProduct={funnelInitialProduct}
               locale={locale}
               settings={settings}
-              onOrderPlaced={handleOrderPlaced}
+              turnstileSiteKey={turnstileSiteKey}
+              onOrderPlaced={handleFunnelOrderPlaced}
               onExitToStore={() => navigate('/')}
+              onNavigate={navigate}
             />
           )}
 
           {route.name === 'shipping' && <ShippingCalculatorPage settings={settings} />}
 
           {route.name === 'about' && <AboutPage settings={settings} onNavigate={navigate} />}
-          {route.name === 'contact' && <ContactPage settings={settings} />}
+          {route.name === 'contact' && <ContactPage settings={settings} locale={locale} />}
           {route.name === 'policy' && <PolicyPage type={route.type} settings={settings} />}
 
-          {route.name === 'docs' && <DocsHubView />}
+          {route.name === 'docs' && (
+            <Suspense
+              fallback={
+                <div className="max-w-4xl mx-auto px-4 py-12 text-center text-sm text-[#5A6D78]">
+                  Loading documentation...
+                </div>
+              }
+            >
+              <DocsHubView />
+            </Suspense>
+          )}
+
+          {route.name === 'not_found' && (
+            <NotFoundPage pathname={route.pathname} locale={locale} onNavigate={navigate} />
+          )}
         </main>
 
-        {/* SkyBuyBD-Faithful Footer */}
+        {/* Footer */}
         <footer className="bg-white border-t border-[#E4EBF0] mt-10 px-4 lg:px-6 py-10 pb-24 lg:pb-10 no-print">
           <div className="max-w-[1280px] mx-auto grid sm:grid-cols-2 lg:grid-cols-4 gap-8 text-xs text-[#5A6D78]">
             <div className="space-y-2.5">
@@ -882,13 +1092,13 @@ export default function App() {
               <div className="font-bold text-[#11222B]">Shop &amp; Account</div>
               <div className="flex flex-col items-start gap-1.5">
                 {[
-                  { path: '/categories', label: 'All Categories' },
-                  { path: '/products', label: 'All Products' },
-                  { path: '/wishlist', label: 'My Wishlist' },
-                  { path: '/cart', label: 'Shopping Cart' },
-                  { path: '/account', label: 'My Account' },
-                  { path: '/account/support', label: 'Support Tickets' },
-                  { path: '/track', label: 'Track Order' },
+                  { path: '/categories', label: t(locale, 'All Categories', 'সকল ক্যাটাগরি') },
+                  { path: '/products', label: t(locale, 'All Products', 'সব পণ্য') },
+                  { path: '/wishlist', label: t(locale, 'My Wishlist', 'উইশলিস্ট') },
+                  { path: '/cart', label: t(locale, 'Shopping Cart', 'শপিং কার্ট') },
+                  { path: '/account', label: t(locale, 'My Account', 'আমার অ্যাকাউন্ট') },
+                  { path: '/account/support', label: t(locale, 'Support Tickets', 'সাপোর্ট টিকেট') },
+                  { path: '/track', label: t(locale, 'Track Order', 'অর্ডার ট্র্যাক') },
                 ].map((link) => (
                   <a
                     key={link.path}
@@ -933,7 +1143,7 @@ export default function App() {
 
           <div className="max-w-[1280px] mx-auto mt-8 pt-4 border-t border-[#EEF3F6] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#7B8E99]">
             <div className="flex items-center gap-2">
-              <span>© 2026 {settings.store.storeName}. All rights reserved.</span>
+              <span>© {new Date().getFullYear()} {settings.store.storeName}. All rights reserved.</span>
               <span aria-hidden="true">·</span>
               <a
                 href="/admin"
@@ -951,17 +1161,17 @@ export default function App() {
         </footer>
       </div>
 
-      {/* Compact Mobile Bottom Navigation Bar (56px, well under 15% cap) */}
+      {/* Compact Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Mobile navigation"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-14 bg-white border-t border-[#E4EBF0] grid grid-cols-5 no-print"
       >
         {[
-          { path: '/', label: 'Home', icon: Home, active: route.name === 'home' },
-          { path: '/categories', label: 'Categories', icon: Grid2x2, active: route.name === 'categories' || route.name === 'shop' },
-          { path: '/wishlist', label: 'Wishlist', icon: Heart, active: route.name === 'wishlist', badge: wishlist.length },
-          { path: '/cart', label: 'Cart', icon: ShoppingBag, active: route.name === 'cart', badge: totalCartCount },
-          { path: '/account', label: 'Account', icon: User, active: route.name === 'account' },
+          { path: '/', label: t(locale, 'Home', 'হোম'), icon: Home, active: route.name === 'home' },
+          { path: '/categories', label: t(locale, 'Categories', 'ক্যাটাগরি'), icon: Grid2x2, active: route.name === 'categories' || route.name === 'shop' },
+          { path: '/wishlist', label: t(locale, 'Wishlist', 'পছন্দ'), icon: Heart, active: route.name === 'wishlist', badge: wishlist.length },
+          { path: '/cart', label: t(locale, 'Cart', 'কার্ট'), icon: ShoppingBag, active: route.name === 'cart', badge: totalCartCount },
+          { path: '/account', label: t(locale, 'Account', 'অ্যাকাউন্ট'), icon: User, active: route.name === 'account' },
         ].map((item) => {
           const Icon = item.icon;
           return (
@@ -990,10 +1200,18 @@ export default function App() {
 
       {/* Mobile Categories Drawer */}
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden bg-[#11222B]/50">
+        <div
+          className="fixed inset-0 z-50 flex lg:hidden bg-[#11222B]/50"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Categories menu"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setMobileMenuOpen(false);
+          }}
+        >
           <div className="w-72 bg-white h-full p-4 flex flex-col">
             <div className="flex items-center justify-between pb-3 border-b border-[#EEF3F6]">
-              <span className="font-display font-bold text-[#06718B]">FS Global Mart</span>
+              <span className="font-display font-bold text-[#06718B]">{settings.store.storeName}</span>
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(false)}
@@ -1013,7 +1231,7 @@ export default function App() {
                 }}
                 className="w-full block px-3 py-2 text-sm font-semibold rounded-lg hover:bg-[#F4F6F8]"
               >
-                All Categories
+                {t(locale, 'All Categories', 'সব ক্যাটাগরি')}
               </a>
               {categories.map((cat) => (
                 <a
@@ -1047,7 +1265,7 @@ export default function App() {
                 }}
                 className="py-2 text-xs font-semibold rounded-lg border border-[#D5DFE6] inline-flex items-center justify-center gap-1"
               >
-                Track Order
+                {t(locale, 'Track Order', 'অর্ডার ট্র্যাক')}
               </button>
             </div>
           </div>
@@ -1061,10 +1279,15 @@ export default function App() {
           role="dialog"
           aria-modal="true"
           aria-label="Visual Search"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setImageSearchOpen(false);
+          }}
         >
           <div className="w-full max-w-lg bg-white rounded-2xl p-6 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-[#11222B]">Search by Product Image</h2>
+              <h2 className="text-base font-bold text-[#11222B]">
+                {t(locale, 'Search by Product Image', 'ছবি দিয়ে পণ্য খুঁজুন')}
+              </h2>
               <button
                 type="button"
                 onClick={() => setImageSearchOpen(false)}
@@ -1080,7 +1303,7 @@ export default function App() {
                 onClick={() => fileInputRef.current?.click()}
                 className="px-4 py-2 rounded-lg bg-[#06718B] text-white text-xs font-semibold"
               >
-                Choose Image File
+                {t(locale, 'Choose Image File', 'ছবি নির্বাচন করুন')}
               </button>
               <input
                 value={imgSearchHint}
@@ -1093,12 +1316,22 @@ export default function App() {
                 onClick={() => void runImageSearch(imgSearchFileLabel ?? '', imgSearchHint)}
                 className="px-3.5 py-2 rounded-lg border border-[#D5DFE6] text-xs font-semibold"
               >
-                Match
+                {t(locale, 'Match', 'খুঁজুন')}
               </button>
             </div>
             {imgSearchFileLabel && (
-              <div className="text-[11px] text-[#5A6D78]">
-                Selected file: <strong className="font-mono text-[#11222B]">{imgSearchFileLabel}</strong>
+              <div className="flex items-center gap-3 p-2 rounded-xl bg-[#F4F8FA] border border-[#E4EBF0]">
+                {imgSearchPreviewUrl && (
+                  <img
+                    src={imgSearchPreviewUrl}
+                    alt={imgSearchFileLabel}
+                    className="w-12 h-12 rounded-lg object-cover shrink-0 border border-[#DCE5EB]"
+                  />
+                )}
+                <div className="text-[11px] text-[#5A6D78] truncate">
+                  {t(locale, 'Selected file:', 'নির্বাচিত ফাইল:')}{' '}
+                  <strong className="font-mono text-[#11222B]">{imgSearchFileLabel}</strong>
+                </div>
               </div>
             )}
             <div className="grid grid-cols-3 gap-2.5 max-h-64 overflow-y-auto">
@@ -1135,6 +1368,10 @@ export default function App() {
         onClose={() => setCartDrawerOpen(false)}
         onUpdateQty={handleSetQtyAbsolute}
         onRemoveItem={handleRemoveItem}
+        onViewCart={() => {
+          setCartDrawerOpen(false);
+          navigate('/cart');
+        }}
         onCheckout={() => {
           setCartDrawerOpen(false);
           navigate('/checkout');

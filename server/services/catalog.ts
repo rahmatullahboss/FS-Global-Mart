@@ -380,6 +380,9 @@ export async function getStorefrontBootstrap(): Promise<StorefrontBootstrapPaylo
   const pick = (rows: Array<{ id: string }>) =>
     rows.map((r) => byId.get(r.id)).filter((p): p is Product => Boolean(p));
 
+  const featuredFunnelProduct =
+    hydrated.find((p) => (p.comboTiers?.length ?? 0) > 1) ?? hydrated[0];
+
   return {
     settings,
     categories: catList,
@@ -391,6 +394,7 @@ export async function getStorefrontBootstrap(): Promise<StorefrontBootstrapPaylo
     trending: pick(trendingRows),
     newArrivals: pick(newRows),
     featured: pick(featuredRows),
+    featuredFunnelSlug: featuredFunnelProduct?.slug ?? 'royal-cotton-panjabi',
     ...(env.TURNSTILE_SITE_KEY ? { turnstileSiteKey: env.TURNSTILE_SITE_KEY } : {}),
   };
 }

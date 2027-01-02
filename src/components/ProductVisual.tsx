@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Product } from '../shared/types';
 
 interface ProductVisualProps {
@@ -6,6 +6,7 @@ interface ProductVisualProps {
   alt: string;
   preset: Product['visualPreset'];
   className?: string;
+  priority?: boolean;
 }
 
 const BACKDROP_BY_PRESET: Record<Product['visualPreset'], string> = {
@@ -21,14 +22,21 @@ const BACKDROP_BY_PRESET: Record<Product['visualPreset'], string> = {
   women: 'from-[#F8EFF2] to-[#EEDFE5]',
 };
 
-export function ProductVisual({ src, alt, preset, className = '' }: ProductVisualProps) {
+export function ProductVisual({ src, alt, preset, className = '', priority = false }: ProductVisualProps) {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
 
   if (src && !failed) {
     return (
       <img
         src={src}
         alt={alt}
+        loading={priority ? 'eager' : 'lazy'}
+        decoding="async"
+        fetchPriority={priority ? 'high' : undefined}
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
         className={`w-full h-full object-cover ${className}`}

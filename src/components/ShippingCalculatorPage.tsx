@@ -77,21 +77,21 @@ export function ShippingCalculatorPage({ settings }: { settings: StoreSettings }
       </div>
 
       {/* Interactive Local Delivery Estimator */}
-      <div className="grid lg:grid-cols-[minmax(0,1fr)_360px] gap-6 items-start">
-        <div className="bg-white rounded-2xl border border-[#E4EBF0] p-5 sm:p-6 space-y-4">
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] gap-6 items-start min-w-0">
+        <div className="bg-white rounded-2xl border border-[#E4EBF0] p-5 sm:p-6 space-y-4 min-w-0">
           <div className="flex items-center gap-2 text-sm font-bold text-[#06718B]">
-            <Calculator className="w-4 h-4" />
+            <Calculator className="w-4 h-4 shrink-0" />
             Bangladesh Delivery Fee Estimator (All 64 Districts)
           </div>
 
-          <div className="grid sm:grid-cols-3 gap-4 text-xs">
-            <div className="space-y-1">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+            <div className="space-y-1 min-w-0">
               <label htmlFor="calc-dist" className="font-semibold text-[#2B3E48]">Delivery District</label>
               <select
                 id="calc-dist"
                 value={district}
                 onChange={(e) => setDistrict(e.target.value)}
-                className="w-full h-10 px-3 rounded-lg border border-[#D5DFE6] bg-white"
+                className="w-full min-w-0 max-w-full h-10 px-3 rounded-lg border border-[#D5DFE6] bg-white"
               >
                 {sortedDistricts.map((d) => (
                   <option key={d.district} value={d.district}>

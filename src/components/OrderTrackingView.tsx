@@ -1,7 +1,18 @@
 import { useEffect, useState } from 'react';
-import { LogIn, PackageCheck, Phone, Search, ShieldCheck, Truck, UserPlus } from 'lucide-react';
-import { apiHeaders } from '../lib/clientStore';
-import { formatBdt } from '../shared/bd';
+import {
+  Check,
+  Copy,
+  LogIn,
+  PackageCheck,
+  Phone,
+  Search,
+  ShieldCheck,
+  Truck,
+  UserPlus,
+} from 'lucide-react';
+import { apiFetch } from '../lib/clientStore';
+import { t, type Locale } from '../lib/i18n';
+import { formatBdt, validateAndNormalizeBdPhone } from '../shared/bd';
 import type {
   ApiEnvelope,
   OrderRecord,
@@ -11,16 +22,18 @@ import type {
 
 interface OrderTrackingViewProps {
   initialQuery?: string;
+  initialOrderNo?: string;
+  locale?: Locale;
   user?: UserAccount | null;
   onNavigate?: (path: string) => void;
 }
 
 const PIPELINE = [
-  { key: 'pending', label: 'Order Placed' },
-  { key: 'call_confirmed', label: 'Confirmed' },
-  { key: 'packed', label: 'Packed' },
-  { key: 'handed_to_courier', label: 'In Delivery' },
-  { key: 'delivered', label: 'Delivered' },
+  { key: 'pending', labelEn: 'Order Placed', labelBn: 'অর্ডার গৃহীত' },
+  { key: 'call_confirmed', labelEn: 'Confirmed', labelBn: 'কনফার্মড' },
+  { key: 'packed', labelEn: 'Packed', labelBn: 'প্যাকড' },
+  { key: 'handed_to_courier', labelEn: 'In Delivery', labelBn: 'ডেলিভারিতে আছে' },
+  { key: 'delivered', labelEn: 'Delivered', labelBn: 'ডেলিভারড' },
 ] as const;
 
 function getPipelineIndex(status: string): number {
@@ -34,10 +47,13 @@ function getPipelineIndex(status: string): number {
 
 export function OrderTrackingView({
   initialQuery = '',
+  initialOrderNo = '',
+  locale = 'en',
   user = null,
   onNavigate,
 }: OrderTrackingViewProps) {
-  const [orderNo, setOrderNo] = useState(initialQuery);
+  const seedOrderNo = initialOrderNo || initialQuery;
+  const [orderNo, setOrderNo] = useState(seedOrderNo);
   const [phone, setPhone] = useState('');
   const [result, setResult] = useState<PublicOrderTrackingRecord | OrderRecord | null>(null);
   const [myOrders, setMyOrders] = useState<OrderRecord[]>([]);
@@ -45,6 +61,14 @@ export function OrderTrackingView({
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [copiedNo, setCopiedNo] = useState(false);
+
+  useEffect(() => {
+    const incoming = initialOrderNo || initialQuery;
+    if (incoming) {
+      setOrderNo(incoming);
+    }
+  }, [initialOrderNo, initialQuery]);
 
   useEffect(() => {
     if (!user) {
@@ -53,14 +77,21 @@ export function OrderTrackingView({
     }
     let active = true;
     setLoadingMyOrders(true);
-    fetch('/api/v1/account', { headers: apiHeaders() })
+    apiFetch('/api/v1/account')
       .then((r) => r.json())
       .then((json: ApiEnvelope<{ orders: OrderRecord[] }>) => {
         if (!active || !json.success || !json.data) return;
         const orders = json.data.orders ?? [];
         setMyOrders(orders);
-        if (orders[0] && !searched) {
-          setResult(orders[0]);
+        if (!searched) {
+          const matched = seedOrderNo
+            ? orders.find((o) => o.orderNo.toLowerCase() === seedOrderNo.toLowerCase())
+            : undefined;
+          if (matched) {
+            setResult(matched);
+          } else if (orders[0]) {
+            setResult(orders[0]);
+          }
         }
       })
       .catch(() => undefined)
@@ -70,13 +101,32 @@ export function OrderTrackingView({
     return () => {
       active = false;
     };
-  }, [user?.id]);
+  }, [user?.id, seedOrderNo]);
+
+  const phoneCheck = phone.trim() ? validateAndNormalizeBdPhone(phone) : null;
 
   const runSearch = async () => {
     const trimmedOrder = orderNo.trim();
     const trimmedPhone = phone.trim();
     if (!trimmedOrder || !trimmedPhone) {
-      setErrorMsg('Please enter both your Order Number and your 11-digit BD phone number.');
+      setErrorMsg(
+        t(
+          locale,
+          'Please enter both your Order Number and your 11-digit BD phone number.',
+          'অনুগ্রহ করে আপনার অর্ডার নম্বর এবং ১১ ডিজিটের বাংলাদেশি মোবাইল নম্বর দিন।'
+        )
+      );
+      return;
+    }
+    const normalized = validateAndNormalizeBdPhone(trimmedPhone);
+    if (!normalized.valid || !normalized.local) {
+      setErrorMsg(
+        t(
+          locale,
+          'Please enter a valid 11-digit Bangladesh mobile number (013–019).',
+          'অনুগ্রহ করে সঠিক ১১ ডিজিটের বাংলাদেশি মোবাইল নম্বর দিন (013–019)।'
+        )
+      );
       return;
     }
 
@@ -84,21 +134,41 @@ export function OrderTrackingView({
     setErrorMsg(null);
     setSearched(true);
     try {
-      const qs = new URLSearchParams({ orderNo: trimmedOrder, phone: trimmedPhone });
-      const res = await fetch(`/api/v1/orders/track?${qs.toString()}`);
+      const qs = new URLSearchParams({ orderNo: trimmedOrder, phone: normalized.local });
+      const res = await apiFetch(`/api/v1/orders/track?${qs.toString()}`);
       const json = await res.json();
       if (!res.ok) {
-        setErrorMsg(json?.error?.message ?? json?.message ?? 'Order not found for those details.');
+        setErrorMsg(
+          json?.error?.message ??
+            json?.message ??
+            t(locale, 'Order not found for those details.', 'এই তথ্যে কোনো অর্ডার পাওয়া যায়নি।')
+        );
         setResult(null);
         return;
       }
       const orderData = json?.data?.order ?? json?.data ?? json?.order ?? json;
       setResult(orderData as PublicOrderTrackingRecord);
     } catch {
-      setErrorMsg('Network error looking up order. Please try again.');
+      setErrorMsg(
+        t(
+          locale,
+          'Network error looking up order. Please try again.',
+          'নেটওয়ার্ক ত্রুটি হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।'
+        )
+      );
       setResult(null);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleCopyOrderNo = async (val: string) => {
+    try {
+      await navigator.clipboard.writeText(val);
+      setCopiedNo(true);
+      window.setTimeout(() => setCopiedNo(false), 1800);
+    } catch {
+      // ignore clipboard errors
     }
   };
 
@@ -111,16 +181,26 @@ export function OrderTrackingView({
       <div className="bg-white rounded-2xl border border-[#E4EBF0] p-6 space-y-4">
         <div className="flex items-start justify-between gap-4">
           <div>
-            <h1 className="text-xl font-bold text-[#11222B]">Track Your Order</h1>
+            <h1 className="text-xl font-bold text-[#11222B]">
+              {t(locale, 'Track Your Order', 'অর্ডার ট্র্যাক করুন')}
+            </h1>
             <p className="text-sm text-[#5A6D78] mt-1">
               {user
-                ? 'Your recent orders are loaded below automatically. You can also search any order using Order Number and phone number.'
-                : 'Enter your Order Number and the 11-digit Bangladesh mobile number used at checkout, or sign in to view your orders automatically.'}
+                ? t(
+                    locale,
+                    'Your recent orders are loaded below automatically. You can also search any order using Order Number and phone number.',
+                    'আপনার সাম্প্রতিক অর্ডারগুলো নিচে স্বয়ংক্রিয়ভাবে লোড হয়েছে। চাইলে অর্ডার নম্বর ও মোবাইল নম্বর দিয়েও খুঁজতে পারবেন।'
+                  )
+                : t(
+                    locale,
+                    'Enter your Order Number and the 11-digit Bangladesh mobile number used at checkout, or sign in to view your orders automatically.',
+                    'চেকআউটে ব্যবহৃত অর্ডার নম্বর ও ১১ ডিজিটের মোবাইল নম্বর দিন, অথবা লগইন করে সব অর্ডার একসাথে দেখুন।'
+                  )}
             </p>
           </div>
           <span className="hidden sm:inline-flex items-center gap-1.5 text-xs font-medium text-[#06718B] bg-[#E6F4F7] px-3 py-1.5 rounded-full shrink-0">
             <ShieldCheck className="w-3.5 h-3.5" />
-            Privacy Protected
+            {t(locale, 'Privacy Protected', 'প্রাইভেসি সুরক্ষিত')}
           </span>
         </div>
 
@@ -137,7 +217,7 @@ export function OrderTrackingView({
               type="text"
               value={orderNo}
               onChange={(e) => setOrderNo(e.target.value)}
-              placeholder="Order No (e.g. FSM-2026-1001)"
+              placeholder={t(locale, 'Order No (e.g. FSM-2026-1001)', 'অর্ডার নং (যেমন FSM-2026-1001)')}
               required
               className="w-full pl-10 pr-4 py-2.5 text-sm rounded-lg border border-[#D5DFE6] focus:outline-none focus:border-[#06718B]"
             />
@@ -148,9 +228,13 @@ export function OrderTrackingView({
               type="tel"
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
-              placeholder="BD Phone (017XXXXXXXX)"
+              placeholder={t(locale, 'BD Phone (017XXXXXXXX)', 'মোবাইল নম্বর (017XXXXXXXX)')}
               required
-              className="w-full pl-10 pr-4 py-2.5 text-sm rounded-lg border border-[#D5DFE6] focus:outline-none focus:border-[#06718B]"
+              className={`w-full pl-10 pr-4 py-2.5 text-sm rounded-lg border focus:outline-none font-mono ${
+                phoneCheck && !phoneCheck.valid
+                  ? 'border-[#CF2345] focus:border-[#CF2345]'
+                  : 'border-[#D5DFE6] focus:border-[#06718B]'
+              }`}
             />
           </div>
           <button
@@ -158,7 +242,7 @@ export function OrderTrackingView({
             disabled={loading}
             className="sm:col-span-2 px-5 py-2.5 text-sm font-semibold rounded-lg bg-[#06718B] text-white hover:bg-[#055B70] disabled:opacity-60 whitespace-nowrap"
           >
-            {loading ? 'Checking...' : 'Track'}
+            {loading ? t(locale, 'Checking...', 'খোঁজা হচ্ছে...') : t(locale, 'Track', 'ট্র্যাক')}
           </button>
         </form>
         {errorMsg && <p className="text-xs font-medium text-[#CF2345]">{errorMsg}</p>}
@@ -169,10 +253,14 @@ export function OrderTrackingView({
         <div className="bg-[#F4FAFC] rounded-2xl border border-[#CBE4EA] p-5 flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-0.5">
             <h2 className="text-sm font-bold text-[#11222B]">
-              Want automatic order tracking?
+              {t(locale, 'Want automatic order tracking?', 'অটোমেটিক অর্ডার ট্র্যাকিং চান?')}
             </h2>
             <p className="text-xs text-[#5A6D78]">
-              Sign in or create an account to see all your orders and delivery updates automatically without typing order numbers.
+              {t(
+                locale,
+                'Sign in or create an account to see all your orders and delivery updates automatically without typing order numbers.',
+                'সাইন ইন বা অ্যাকাউন্ট তৈরি করলে অর্ডার নম্বর টাইপ না করেই আপনার সব অর্ডার ও ডেলিভারি আপডেট দেখতে পারবেন।'
+              )}
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -182,7 +270,7 @@ export function OrderTrackingView({
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#06718B] text-white text-xs font-semibold hover:bg-[#055B70]"
             >
               <LogIn className="w-3.5 h-3.5" />
-              Sign In
+              {t(locale, 'Sign In', 'সাইন ইন')}
             </button>
             <button
               type="button"
@@ -190,7 +278,7 @@ export function OrderTrackingView({
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-white border border-[#06718B] text-[#06718B] text-xs font-semibold hover:bg-[#E6F4F7]"
             >
               <UserPlus className="w-3.5 h-3.5" />
-              Create Account
+              {t(locale, 'Create Account', 'অ্যাকাউন্ট খুলুন')}
             </button>
           </div>
         </div>
@@ -201,7 +289,7 @@ export function OrderTrackingView({
         <div className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-bold text-[#11222B]">
-              Your Orders ({myOrders.length})
+              {t(locale, 'Your Orders', 'আপনার অর্ডারসমূহ')} ({myOrders.length})
             </h2>
             {onNavigate && (
               <button
@@ -209,15 +297,21 @@ export function OrderTrackingView({
                 onClick={() => onNavigate('/account/orders')}
                 className="text-xs font-semibold text-[#06718B] hover:underline"
               >
-                View All in Account
+                {t(locale, 'View All in Account', 'অ্যাকাউন্টে সব দেখুন')}
               </button>
             )}
           </div>
           {loadingMyOrders ? (
-            <p className="text-xs text-[#5A6D78] py-2">Loading your orders...</p>
+            <p className="text-xs text-[#5A6D78] py-2">
+              {t(locale, 'Loading your orders...', 'আপনার অর্ডার লোড হচ্ছে...')}
+            </p>
           ) : myOrders.length === 0 ? (
             <p className="text-xs text-[#5A6D78] py-2">
-              No orders found on your account yet. Place an order or use the lookup form above.
+              {t(
+                locale,
+                'No orders found on your account yet. Place an order or use the lookup form above.',
+                'আপনার অ্যাকাউন্টে এখনো কোনো অর্ডার নেই। অর্ডার করুন অথবা উপরের ফর্ম দিয়ে খুঁজুন।'
+              )}
             </p>
           ) : (
             <div className="grid sm:grid-cols-2 gap-2.5">
@@ -254,7 +348,8 @@ export function OrderTrackingView({
 
       {searched && !result && !loading && !errorMsg && (
         <div className="bg-white rounded-xl border border-[#E4EBF0] p-8 text-center text-sm text-[#5A6D78]">
-          No matching order found for <strong className="text-[#11222B]">{orderNo}</strong>.
+          {t(locale, 'No matching order found for', 'এই অর্ডার নম্বরে কোনো তথ্য পাওয়া যায়নি:')}{' '}
+          <strong className="text-[#11222B]">{orderNo}</strong>.
         </div>
       )}
 
@@ -262,7 +357,29 @@ export function OrderTrackingView({
         <div className="bg-white rounded-2xl border border-[#E4EBF0] p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EEF3F6] pb-4">
             <div>
-              <div className="font-mono text-base font-bold text-[#11222B]">{result.orderNo}</div>
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-base font-bold text-[#11222B]">
+                  {result.orderNo}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyOrderNo(result.orderNo)}
+                  aria-label={t(locale, 'Copy order number', 'অর্ডার নম্বর কপি করুন')}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#DCE5EB] text-[11px] font-medium text-[#425560] hover:border-[#06718B] hover:text-[#06718B]"
+                >
+                  {copiedNo ? (
+                    <>
+                      <Check className="w-3 h-3 text-emerald-600" />
+                      {t(locale, 'Copied', 'কপিড')}
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" />
+                      {t(locale, 'Copy', 'কপি')}
+                    </>
+                  )}
+                </button>
+              </div>
               <div className="text-xs text-[#5A6D78] mt-0.5">
                 {result.customerName} · {result.district} ·{' '}
                 <span className="font-mono">{displayPhone}</span>
@@ -283,9 +400,9 @@ export function OrderTrackingView({
             <div className="flex items-center gap-2 text-xs text-[#425560] bg-[#F4F6F8] px-4 py-2.5 rounded-lg">
               <Truck className="w-4 h-4 text-[#06718B]" />
               <span>
-                Courier:{' '}
-                <strong className="uppercase">{result.courierProvider ?? 'Assigned'}</strong> ·
-                Tracking{' '}
+                {t(locale, 'Courier', 'কুরিয়ার')}:{' '}
+                <strong className="uppercase">{result.courierProvider ?? 'Assigned'}</strong> ·{' '}
+                {t(locale, 'Tracking', 'ট্র্যাকিং')}{' '}
                 <span className="font-mono font-semibold text-[#11222B]">
                   {result.consignmentId || 'Assigned'}
                 </span>
@@ -306,7 +423,7 @@ export function OrderTrackingView({
                   }`}
                 >
                   <PackageCheck className="w-3.5 h-3.5 mx-auto mb-1" />
-                  <span>{step.label}</span>
+                  <span>{locale === 'bn' ? step.labelBn : step.labelEn}</span>
                 </div>
               );
             })}

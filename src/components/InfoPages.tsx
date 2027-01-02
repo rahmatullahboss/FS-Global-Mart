@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react';
-import { CheckCircle2, Mail, MapPin, Phone, ShieldCheck } from 'lucide-react';
-import { apiHeaders } from '../lib/clientStore';
-import { formatBdt } from '../shared/bd';
+import { CheckCircle2, Compass, Mail, MapPin, Phone, ShieldCheck } from 'lucide-react';
+import { apiFetch } from '../lib/clientStore';
+import { t, type Locale } from '../lib/i18n';
+import { formatBdt, validateAndNormalizeBdPhone } from '../shared/bd';
 import type { ApiEnvelope, StoreSettings } from '../shared/types';
 
 export function AboutPage({
@@ -56,10 +57,10 @@ export function AboutPage({
           </button>
           <button
             type="button"
-            onClick={() => onNavigate('/delivery-info')}
+            onClick={() => onNavigate('/track')}
             className="px-5 py-2.5 rounded-lg border border-[#D5DFE6] text-xs font-semibold"
           >
-            View Delivery Charges
+            Track an Order
           </button>
         </div>
       </div>
@@ -67,31 +68,66 @@ export function AboutPage({
   );
 }
 
-export function ContactPage({ settings }: { settings: StoreSettings }) {
+export function ContactPage({
+  settings,
+  locale = 'en',
+}: {
+  settings: StoreSettings;
+  locale?: Locale;
+}) {
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [subject, setSubject] = useState('General Inquiry');
   const [message, setMessage] = useState('');
+  const [honeypot, setHoneypot] = useState('');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
+  const phoneCheck = phone.trim() ? validateAndNormalizeBdPhone(phone) : null;
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    const check = validateAndNormalizeBdPhone(phone);
+    if (!check.valid || !check.local) {
+      setStatus({
+        ok: false,
+        text: t(
+          locale,
+          'Please enter a valid 11-digit Bangladesh mobile number (013–019).',
+          'অনুগ্রহ করে সঠিক ১১ ডিজিটের বাংলাদেশি মোবাইল নম্বর দিন (013–019)।'
+        ),
+      });
+      return;
+    }
+
     setBusy(true);
     setStatus(null);
     try {
-      const res = await fetch('/api/v1/contact', {
+      const res = await apiFetch('/api/v1/contact', {
         method: 'POST',
-        headers: apiHeaders(),
-        body: JSON.stringify({ name, phone, email, subject, message }),
+        body: JSON.stringify({
+          name,
+          phone: check.local,
+          email,
+          subject,
+          message,
+          website: honeypot,
+        }),
       });
       const json = (await res.json()) as ApiEnvelope<unknown>;
       if (!json.success) {
         setStatus({ ok: false, text: json.error?.message ?? 'Could not send message.' });
         return;
       }
-      setStatus({ ok: true, text: 'Message received! Our support desk will respond within 1 business day.' });
+      setStatus({
+        ok: true,
+        text: t(
+          locale,
+          'Message received! Our support desk will respond within 1 business day.',
+          'আপনার বার্তা গৃহীত হয়েছে! আমাদের সাপোর্ট টিম ১ কর্মদিবসের মধ্যে যোগাযোগ করবে।'
+        ),
+      });
       setName('');
       setPhone('');
       setEmail('');
@@ -105,8 +141,8 @@ export function ContactPage({ settings }: { settings: StoreSettings }) {
 
   return (
     <div className="max-w-[1100px] mx-auto px-4 lg:px-6 py-8">
-      <div className="grid lg:grid-cols-[360px_minmax(0,1fr)] gap-6 items-start">
-        <div className="bg-white rounded-2xl border border-[#E4EBF0] p-6 space-y-5">
+      <div className="grid grid-cols-1 lg:grid-cols-[360px_minmax(0,1fr)] gap-6 items-start min-w-0">
+        <div className="bg-white rounded-2xl border border-[#E4EBF0] p-6 space-y-5 min-w-0">
           <div className="space-y-1">
             <h1 className="text-xl font-bold text-[#11222B]">Contact {settings.store.storeName}</h1>
             <p className="text-xs text-[#5A6D78]">
@@ -143,23 +179,52 @@ export function ContactPage({ settings }: { settings: StoreSettings }) {
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="bg-white rounded-2xl border border-[#E4EBF0] p-6 space-y-4 text-xs">
-          <h2 className="text-base font-bold text-[#11222B]">Send Us a Message</h2>
+        <form onSubmit={handleSubmit} className="bg-white rounded-2xl border border-[#E4EBF0] p-6 space-y-4 text-xs min-w-0">
+          <h2 className="text-base font-bold text-[#11222B]">
+            {t(locale, 'Send Us a Message', 'আমাদের মেসেজ পাঠান')}
+          </h2>
+          {/* Honeypot */}
+          <input
+            type="text"
+            name="website"
+            value={honeypot}
+            onChange={(e) => setHoneypot(e.target.value)}
+            tabIndex={-1}
+            autoComplete="off"
+            aria-hidden="true"
+            className="hidden"
+          />
           <div className="grid sm:grid-cols-2 gap-3">
-            <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name" className="h-10 px-3 rounded-lg border border-[#D5DFE6]" />
-            <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="BD phone (01XXXXXXXXX)" className="h-10 px-3 rounded-lg border border-[#D5DFE6] font-mono" />
+            <input required value={name} onChange={(e) => setName(e.target.value)} placeholder={t(locale, 'Your name', 'আপনার নাম')} className="h-10 px-3 rounded-lg border border-[#D5DFE6]" />
+            <div>
+              <input
+                required
+                type="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="BD phone (01XXXXXXXXX)"
+                className={`w-full h-10 px-3 rounded-lg border font-mono ${
+                  phoneCheck && !phoneCheck.valid ? 'border-[#CF2345]' : 'border-[#D5DFE6]'
+                }`}
+              />
+              {phoneCheck && !phoneCheck.valid && (
+                <p className="text-[11px] text-[#CF2345] mt-1">
+                  {t(locale, 'Enter 11-digit BD mobile (013–019).', '১১ ডিজিটের মোবাইল নম্বর দিন (013–019)।')}
+                </p>
+              )}
+            </div>
           </div>
           <div className="grid sm:grid-cols-2 gap-3">
-            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email address" className="h-10 px-3 rounded-lg border border-[#D5DFE6]" />
-            <input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Subject" className="h-10 px-3 rounded-lg border border-[#D5DFE6]" />
+            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder={t(locale, 'Email address', 'ইমেইল')} className="h-10 px-3 rounded-lg border border-[#D5DFE6]" />
+            <input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder={t(locale, 'Subject', 'বিষয়')} className="h-10 px-3 rounded-lg border border-[#D5DFE6]" />
           </div>
-          <textarea required rows={4} value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Write your order inquiry, exchange question, or corporate order request..." className="w-full p-3 rounded-lg border border-[#D5DFE6]" />
+          <textarea required rows={4} value={message} onChange={(e) => setMessage(e.target.value)} placeholder={t(locale, 'Write your order inquiry, exchange question, or corporate order request...', 'আপনার অর্ডার, এক্সচেঞ্জ বা কর্পোরেট অর্ডারের প্রশ্ন লিখুন...')} className="w-full p-3 rounded-lg border border-[#D5DFE6]" />
           <button type="submit" disabled={busy} className="px-6 py-2.5 rounded-lg bg-[#06718B] text-white font-semibold hover:bg-[#055A70] disabled:opacity-50">
-            {busy ? 'Sending...' : 'Send Inquiry'}
+            {busy ? t(locale, 'Sending...', 'পাঠানো হচ্ছে...') : t(locale, 'Send Inquiry', 'বার্তা পাঠান')}
           </button>
           {status && (
-            <div className={`p-3 rounded-lg flex items-center gap-2 ${status.ok ? 'bg-emerald-50 text-emerald-800' : 'bg-rose-50 text-rose-800'}`}>
-              {status.ok && <CheckCircle2 className="w-4 h-4" />}
+            <div className={`p-3 rounded-lg flex items-center gap-2 ${status.ok ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-rose-50 text-rose-800 border border-rose-200'}`}>
+              {status.ok && <CheckCircle2 className="w-4 h-4 shrink-0" />}
               <span>{status.text}</span>
             </div>
           )}
@@ -237,6 +302,53 @@ export function PolicyPage({
           ))}
         </div>
       </article>
+    </div>
+  );
+}
+
+export function NotFoundPage({
+  pathname,
+  locale = 'en',
+  onNavigate,
+}: {
+  pathname: string;
+  locale?: Locale;
+  onNavigate: (path: string) => void;
+}) {
+  return (
+    <div className="max-w-[680px] mx-auto px-4 py-16">
+      <div className="bg-white rounded-2xl border border-[#E4EBF0] p-8 text-center space-y-4">
+        <div className="w-12 h-12 rounded-full bg-[#E6F4F7] text-[#06718B] flex items-center justify-center mx-auto">
+          <Compass className="w-6 h-6" />
+        </div>
+        <div className="text-xs font-mono font-bold uppercase tracking-wider text-[#06718B]">404</div>
+        <h1 className="text-2xl font-bold text-[#11222B]">
+          {t(locale, 'Page Not Found', 'পেজটি পাওয়া যায়নি')}
+        </h1>
+        <p className="text-sm text-[#5A6D78]">
+          {t(
+            locale,
+            `We couldn't find "${pathname}". It may have been moved or removed.`,
+            `"${pathname}" পেজটি খুঁজে পাওয়া যায়নি। এটি সরানো বা মুছে ফেলা হতে পারে।`
+          )}
+        </p>
+        <div className="pt-2 flex flex-wrap justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => onNavigate('/')}
+            className="px-5 py-2.5 rounded-lg bg-[#06718B] text-white text-xs font-semibold hover:bg-[#055A70]"
+          >
+            {t(locale, 'Back to Home', 'হোমে ফিরে যান')}
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('/products')}
+            className="px-5 py-2.5 rounded-lg border border-[#D5DFE6] text-[#11222B] text-xs font-semibold hover:bg-[#F4F6F8]"
+          >
+            {t(locale, 'Browse Shop', 'শপ দেখুন')}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

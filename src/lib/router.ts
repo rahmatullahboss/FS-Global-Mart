@@ -9,20 +9,22 @@ export type AppRoute =
   | { name: 'checkout' }
   | { name: 'wishlist' }
   | { name: 'account'; tab: 'profile' | 'orders' | 'addresses' | 'support' }
-  | { name: 'track' }
+  | { name: 'track'; orderNo?: string }
   | { name: 'funnel'; slug: string }
   | { name: 'about' }
   | { name: 'contact' }
   | { name: 'shipping' }
   | { name: 'policy'; type: 'privacy' | 'refund' | 'terms' }
   | { name: 'admin' }
-  | { name: 'docs' };
+  | { name: 'docs' }
+  | { name: 'not_found'; pathname: string };
 
 export function parseRoute(pathname: string, search: string): AppRoute {
   const clean = pathname.replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(search);
   const q = params.get('q') ?? undefined;
   const sub = params.get('sub') ?? undefined;
+  const orderNo = params.get('orderNo') ?? params.get('order') ?? undefined;
 
   if (clean === '/') return { name: 'home' };
   if (clean === '/categories') return { name: 'categories' };
@@ -41,7 +43,7 @@ export function parseRoute(pathname: string, search: string): AppRoute {
   if (clean === '/account/orders') return { name: 'account', tab: 'orders' };
   if (clean === '/account/addresses') return { name: 'account', tab: 'addresses' };
   if (clean === '/account/support') return { name: 'account', tab: 'support' };
-  if (clean === '/track') return { name: 'track' };
+  if (clean === '/track') return { name: 'track', orderNo: orderNo?.trim() || undefined };
   if (clean.startsWith('/lp/')) {
     return { name: 'funnel', slug: decodeURIComponent(clean.slice('/lp/'.length)) };
   }
@@ -54,7 +56,7 @@ export function parseRoute(pathname: string, search: string): AppRoute {
   if (clean === '/admin') return { name: 'admin' };
   if (clean === '/docs') return { name: 'docs' };
 
-  return { name: 'home' };
+  return { name: 'not_found', pathname: clean };
 }
 
 export function useAppRouter() {

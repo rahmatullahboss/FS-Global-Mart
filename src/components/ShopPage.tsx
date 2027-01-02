@@ -21,7 +21,21 @@ interface ShopPageProps {
   onNavigate: (path: string) => void;
 }
 
+type SortOption = 'popular' | 'price_asc' | 'price_desc' | 'rating' | 'newest';
+
 const PAGE_LIMIT = 16;
+
+function normalizeSortParam(raw: string | null): SortOption {
+  if (raw === 'price_asc' || raw === 'price-asc') return 'price_asc';
+  if (raw === 'price_desc' || raw === 'price-desc') return 'price_desc';
+  if (raw === 'rating' || raw === 'newest' || raw === 'popular') return raw;
+  return 'popular';
+}
+
+function readInitialSearchParams() {
+  if (typeof window === 'undefined') return new URLSearchParams();
+  return new URLSearchParams(window.location.search);
+}
 
 export function ShopPage({
   locale,
@@ -33,18 +47,41 @@ export function ShopPage({
   onToggleWishlist,
   onNavigate,
 }: ShopPageProps) {
-  const [selectedBrand, setSelectedBrand] = useState('all');
-  const [selectedSize, setSelectedSize] = useState('all');
-  const [selectedColor, setSelectedColor] = useState('all');
-  const [availability, setAvailability] = useState<AvailabilityMode | 'all'>('all');
-  const [minPrice, setMinPrice] = useState('');
-  const [maxPrice, setMaxPrice] = useState('');
-  const [inStockOnly, setInStockOnly] = useState(false);
-  const [flashSaleOnly, setFlashSaleOnly] = useState(false);
-  const [freeDeliveryOnly, setFreeDeliveryOnly] = useState(false);
-  const [sortBy, setSortBy] = useState<'popular' | 'price-asc' | 'price-desc' | 'rating' | 'newest'>('popular');
+  const [selectedBrand, setSelectedBrand] = useState(
+    () => readInitialSearchParams().get('brand') || 'all'
+  );
+  const [selectedSize, setSelectedSize] = useState(
+    () => readInitialSearchParams().get('size') || 'all'
+  );
+  const [selectedColor, setSelectedColor] = useState(
+    () => readInitialSearchParams().get('color') || 'all'
+  );
+  const [availability, setAvailability] = useState<AvailabilityMode | 'all'>(() => {
+    const raw = readInitialSearchParams().get('availability');
+    return raw === 'ready_stock' || raw === 'pre_order' ? raw : 'all';
+  });
+  const [minPrice, setMinPrice] = useState(() => readInitialSearchParams().get('minPrice') || '');
+  const [maxPrice, setMaxPrice] = useState(() => readInitialSearchParams().get('maxPrice') || '');
+  const [inStockOnly, setInStockOnly] = useState(() => {
+    const p = readInitialSearchParams();
+    return p.get('inStockOnly') === 'true' || p.get('inStock') === 'true';
+  });
+  const [flashSaleOnly, setFlashSaleOnly] = useState(() => {
+    const p = readInitialSearchParams();
+    return p.get('flashSaleOnly') === 'true' || p.get('flashSale') === 'true';
+  });
+  const [freeDeliveryOnly, setFreeDeliveryOnly] = useState(() => {
+    const p = readInitialSearchParams();
+    return p.get('freeDeliveryOnly') === 'true' || p.get('freeDelivery') === 'true';
+  });
+  const [sortBy, setSortBy] = useState<SortOption>(() =>
+    normalizeSortParam(readInitialSearchParams().get('sort'))
+  );
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useState(() => {
+    const n = Number(readInitialSearchParams().get('page'));
+    return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 1;
+  });
 
   const [items, setItems] = useState<Product[]>([]);
   const [total, setTotal] = useState(0);
@@ -56,16 +93,62 @@ export function ShopPage({
     categories: {},
   });
   const [loading, setLoading] = useState(true);
-  const [engine, setEngine] = useState<string>('postgres');
 
   useEffect(() => {
-    setPage(1);
-    setSelectedBrand('all');
-    setSelectedSize('all');
-    setSelectedColor('all');
-  }, [categorySlug, subcategorySlug, query]);
+    if (!mobileFilterOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileFilterOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [mobileFilterOpen]);
 
-  // Server-side catalog query with debouncing & AbortController (scales to 20,000+ SKUs)
+  // Sync active filters to URL search params so browser Back/Refresh preserves them
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    const params = new URLSearchParams();
+    if (query) params.set('q', query);
+    if (subcategorySlug) params.set('sub', subcategorySlug);
+    if (selectedBrand !== 'all') params.set('brand', selectedBrand);
+    if (selectedSize !== 'all') params.set('size', selectedSize);
+    if (selectedColor !== 'all') params.set('color', selectedColor);
+    if (availability !== 'all') params.set('availability', availability);
+    if (minPrice) params.set('minPrice', minPrice);
+    if (maxPrice) params.set('maxPrice', maxPrice);
+    if (inStockOnly) params.set('inStockOnly', 'true');
+    if (flashSaleOnly) params.set('flashSaleOnly', 'true');
+    if (freeDeliveryOnly) params.set('freeDeliveryOnly', 'true');
+    if (sortBy !== 'popular') params.set('sort', sortBy);
+    if (page > 1) params.set('page', String(page));
+
+    const nextSearch = params.toString();
+    const nextUrl = `${url.pathname}${nextSearch ? `?${nextSearch}` : ''}`;
+    if (nextUrl !== `${window.location.pathname}${window.location.search}`) {
+      window.history.replaceState({}, '', nextUrl);
+    }
+  }, [
+    query,
+    subcategorySlug,
+    selectedBrand,
+    selectedSize,
+    selectedColor,
+    availability,
+    minPrice,
+    maxPrice,
+    inStockOnly,
+    flashSaleOnly,
+    freeDeliveryOnly,
+    sortBy,
+    page,
+  ]);
+
+  // Server-side catalog query with debouncing & AbortController
   useEffect(() => {
     const controller = new AbortController();
     const timer = setTimeout(async () => {
@@ -81,9 +164,9 @@ export function ShopPage({
         if (availability !== 'all') params.set('availability', availability);
         if (minPrice) params.set('minPrice', minPrice);
         if (maxPrice) params.set('maxPrice', maxPrice);
-        if (inStockOnly) params.set('inStock', 'true');
-        if (flashSaleOnly) params.set('flashSale', 'true');
-        if (freeDeliveryOnly) params.set('freeDelivery', 'true');
+        if (inStockOnly) params.set('inStockOnly', 'true');
+        if (flashSaleOnly) params.set('flashSaleOnly', 'true');
+        if (freeDeliveryOnly) params.set('freeDeliveryOnly', 'true');
         params.set('sort', sortBy);
         params.set('page', String(page));
         params.set('limit', String(PAGE_LIMIT));
@@ -98,7 +181,6 @@ export function ShopPage({
           setTotal(Number(payload.total ?? payload.items.length));
           setHasMore(Boolean(payload.hasMore));
           if (payload.facets) setFacets(payload.facets);
-          if (payload.engine) setEngine(payload.engine);
         } else if (Array.isArray(payload)) {
           setItems(payload);
           setTotal(Number(json?.meta?.total ?? payload.length));
@@ -159,22 +241,30 @@ export function ShopPage({
   const filterPanel = (
     <div className="space-y-5 text-xs">
       <div className="space-y-2 lg:hidden">
-        <div className="font-bold text-[#11222B]">Category</div>
+        <div className="font-bold text-[#11222B]">
+          {locale === 'bn' ? 'ক্যাটাগরি' : 'Category'}
+        </div>
         <div className="space-y-1 max-h-56 overflow-y-auto pr-1">
           <button
             type="button"
-            onClick={() => onNavigate('/products')}
+            onClick={() => {
+              setMobileFilterOpen(false);
+              onNavigate('/products');
+            }}
             className={`w-full text-left px-2.5 py-1.5 rounded-lg ${
               !categorySlug ? 'bg-[#E6F4F7] text-[#06718B] font-semibold' : 'text-[#425560] hover:bg-[#F4F6F8]'
             }`}
           >
-            All Departments
+            {locale === 'bn' ? 'সব ক্যাটাগরি' : 'All Departments'}
           </button>
           {categories.map((cat) => (
             <button
               key={cat.slug}
               type="button"
-              onClick={() => onNavigate(`/shop/${cat.slug}`)}
+              onClick={() => {
+                setMobileFilterOpen(false);
+                onNavigate(`/shop/${cat.slug}`);
+              }}
               className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between ${
                 categorySlug === cat.slug
                   ? 'bg-[#E6F4F7] text-[#06718B] font-semibold'
@@ -194,7 +284,9 @@ export function ShopPage({
 
       {activeCategory && activeCategory.subCategories.length > 0 && (
         <div className="space-y-2 border-t border-[#EEF3F6] pt-4 lg:border-t-0 lg:pt-0">
-          <div className="font-bold text-[#11222B]">Subcategory</div>
+          <div className="font-bold text-[#11222B]">
+            {locale === 'bn' ? 'সাব-ক্যাটাগরি' : 'Subcategory'}
+          </div>
           <div className="space-y-1">
             <button
               type="button"
@@ -203,7 +295,7 @@ export function ShopPage({
                 !subcategorySlug ? 'bg-[#E6F4F7] text-[#06718B] font-semibold' : 'text-[#425560] hover:bg-[#F4F6F8]'
               }`}
             >
-              All {activeCategory.nameEn}
+              {locale === 'bn' ? `সব ${activeCategory.nameBn}` : `All ${activeCategory.nameEn}`}
             </button>
             {activeCategory.subCategories.map((sub) => (
               <button
@@ -223,10 +315,42 @@ export function ShopPage({
         </div>
       )}
 
+      {/* Availability Filter */}
+      <div className="space-y-2 border-t border-[#EEF3F6] pt-4">
+        <div className="font-bold text-[#11222B]">
+          {locale === 'bn' ? 'স্টক ধরন' : 'Availability'}
+        </div>
+        <div className="grid grid-cols-3 gap-1.5">
+          {(
+            [
+              ['all', locale === 'bn' ? 'সব' : 'All'],
+              ['ready_stock', locale === 'bn' ? 'রেডি স্টক' : 'Ready Stock'],
+              ['pre_order', locale === 'bn' ? 'প্রি-অর্ডার' : 'Pre-Order'],
+            ] as const
+          ).map(([val, label]) => (
+            <button
+              key={val}
+              type="button"
+              onClick={() => {
+                setAvailability(val);
+                setPage(1);
+              }}
+              className={`px-2 py-1.5 rounded-md border text-[11px] font-medium text-center transition-colors ${
+                availability === val
+                  ? 'bg-[#06718B] text-white border-[#06718B]'
+                  : 'bg-white text-[#425560] border-[#D5DFE6] hover:border-[#06718B]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
       {/* Size Facet */}
       {sizeEntries.length > 0 && (
         <div className="space-y-2 border-t border-[#EEF3F6] pt-4">
-          <div className="font-bold text-[#11222B]">Size</div>
+          <div className="font-bold text-[#11222B]">{locale === 'bn' ? 'সাইজ' : 'Size'}</div>
           <div className="flex flex-wrap gap-1.5">
             <button
               type="button"
@@ -240,7 +364,7 @@ export function ShopPage({
                   : 'bg-white text-[#425560] border-[#D5DFE6] hover:border-[#06718B]'
               }`}
             >
-              All
+              {locale === 'bn' ? 'সব' : 'All'}
             </button>
             {sizeEntries.map(([size, count]) => (
               <button
@@ -266,7 +390,7 @@ export function ShopPage({
       {/* Color Facet */}
       {colorEntries.length > 0 && (
         <div className="space-y-2 border-t border-[#EEF3F6] pt-4">
-          <div className="font-bold text-[#11222B]">Color</div>
+          <div className="font-bold text-[#11222B]">{locale === 'bn' ? 'রং' : 'Color'}</div>
           <div className="flex flex-wrap gap-1.5">
             <button
               type="button"
@@ -280,7 +404,7 @@ export function ShopPage({
                   : 'bg-white text-[#425560] border-[#D5DFE6] hover:border-[#06718B]'
               }`}
             >
-              All
+              {locale === 'bn' ? 'সব' : 'All'}
             </button>
             {colorEntries.map(([color, count]) => (
               <button
@@ -306,7 +430,7 @@ export function ShopPage({
       {/* Brand Facet */}
       {brandEntries.length > 0 && (
         <div className="space-y-2 border-t border-[#EEF3F6] pt-4">
-          <div className="font-bold text-[#11222B]">Brand</div>
+          <div className="font-bold text-[#11222B]">{locale === 'bn' ? 'ব্র্যান্ড' : 'Brand'}</div>
           <select
             value={selectedBrand}
             onChange={(e) => {
@@ -315,7 +439,7 @@ export function ShopPage({
             }}
             className="w-full h-9 px-2.5 rounded-lg border border-[#D5DFE6] bg-white"
           >
-            <option value="all">All Brands</option>
+            <option value="all">{locale === 'bn' ? 'সব ব্র্যান্ড' : 'All Brands'}</option>
             {brandEntries.map(([brand, count]) => (
               <option key={brand} value={brand}>
                 {brand} ({count})
@@ -327,7 +451,9 @@ export function ShopPage({
 
       {/* Price Range */}
       <div className="space-y-2 border-t border-[#EEF3F6] pt-4">
-        <div className="font-bold text-[#11222B]">Price Range (BDT)</div>
+        <div className="font-bold text-[#11222B]">
+          {locale === 'bn' ? 'দামের সীমা (BDT)' : 'Price Range (BDT)'}
+        </div>
         <div className="grid grid-cols-2 gap-2">
           <input
             type="number"
@@ -337,7 +463,7 @@ export function ShopPage({
               setMinPrice(e.target.value);
               setPage(1);
             }}
-            placeholder="Min ৳"
+            placeholder={locale === 'bn' ? 'সর্বনিম্ন ৳' : 'Min ৳'}
             className="h-9 px-2.5 rounded-lg border border-[#D5DFE6]"
           />
           <input
@@ -348,15 +474,15 @@ export function ShopPage({
               setMaxPrice(e.target.value);
               setPage(1);
             }}
-            placeholder="Max ৳"
+            placeholder={locale === 'bn' ? 'সর্বোচ্চ ৳' : 'Max ৳'}
             className="h-9 px-2.5 rounded-lg border border-[#D5DFE6]"
           />
         </div>
       </div>
 
-      {/* Availability & Toggles */}
+      {/* Quick Toggles */}
       <div className="space-y-2 border-t border-[#EEF3F6] pt-4">
-        <div className="font-bold text-[#11222B]">Filters</div>
+        <div className="font-bold text-[#11222B]">{locale === 'bn' ? 'ফিল্টার' : 'Filters'}</div>
         <label className="flex items-center gap-2 cursor-pointer">
           <input
             type="checkbox"
@@ -367,7 +493,7 @@ export function ShopPage({
             }}
             className="rounded border-[#D5DFE6] text-[#06718B]"
           />
-          <span>In Stock Only</span>
+          <span>{locale === 'bn' ? 'শুধুমাত্র স্টকে আছে' : 'In Stock Only'}</span>
         </label>
         <label className="flex items-center gap-2 cursor-pointer">
           <input
@@ -379,7 +505,7 @@ export function ShopPage({
             }}
             className="rounded border-[#D5DFE6] text-[#06718B]"
           />
-          <span>Flash Sale</span>
+          <span>{locale === 'bn' ? 'ফ্ল্যাশ সেল' : 'Flash Sale'}</span>
         </label>
         <label className="flex items-center gap-2 cursor-pointer">
           <input
@@ -391,7 +517,7 @@ export function ShopPage({
             }}
             className="rounded border-[#D5DFE6] text-[#06718B]"
           />
-          <span>Free Delivery</span>
+          <span>{locale === 'bn' ? 'ফ্রি ডেলিভারি' : 'Free Delivery'}</span>
         </label>
       </div>
 
@@ -400,7 +526,7 @@ export function ShopPage({
         onClick={resetFilters}
         className="w-full py-2 rounded-lg border border-[#D5DFE6] text-[#425560] font-semibold hover:bg-[#F4F6F8]"
       >
-        Reset All Filters
+        {locale === 'bn' ? 'সব ফিল্টার রিসেট করুন' : 'Reset All Filters'}
       </button>
     </div>
   );
@@ -413,7 +539,9 @@ export function ShopPage({
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-[#11222B]">
             {query
-              ? `Search: "${query}"`
+              ? locale === 'bn'
+                ? `সার্চ ফলাফল: "${query}"`
+                : `Search: "${query}"`
               : activeSub
                 ? locale === 'bn'
                   ? activeSub.nameBn
@@ -422,11 +550,18 @@ export function ShopPage({
                   ? locale === 'bn'
                     ? activeCategory.nameBn
                     : activeCategory.nameEn
-                  : 'All Products'}
+                  : locale === 'bn'
+                    ? 'সব পণ্য'
+                    : 'All Products'}
           </h1>
           <p className="text-xs text-[#5A6D78] mt-0.5 tabular-nums">
-            {loading ? 'Loading catalog...' : `${total.toLocaleString()} items found`} · Engine:{' '}
-            <span className="uppercase font-mono">{engine}</span>
+            {loading
+              ? locale === 'bn'
+                ? 'ক্যাটালগ লোড হচ্ছে...'
+                : 'Loading catalog...'
+              : locale === 'bn'
+                ? `${total.toLocaleString()} টি পণ্য পাওয়া গেছে`
+                : `${total.toLocaleString()} items found`}
           </p>
         </div>
 
@@ -437,35 +572,36 @@ export function ShopPage({
             className="lg:hidden inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D5DFE6] bg-white text-xs font-semibold"
           >
             <Filter className="w-3.5 h-3.5" />
-            Filters
+            {locale === 'bn' ? 'ফিল্টার' : 'Filters'}
           </button>
 
           <div className="inline-flex items-center gap-1.5 text-xs">
             <SlidersHorizontal className="w-3.5 h-3.5 text-[#5A6D78]" />
             <select
+              aria-label={locale === 'bn' ? 'পণ্য সাজান' : 'Sort products'}
               value={sortBy}
               onChange={(e) => {
-                setSortBy(e.target.value as typeof sortBy);
+                setSortBy(e.target.value as SortOption);
                 setPage(1);
               }}
               className="h-9 px-2.5 rounded-lg border border-[#D5DFE6] bg-white text-xs font-medium"
             >
-              <option value="popular">Most Popular</option>
-              <option value="newest">Newest Arrivals</option>
-              <option value="price-asc">Price: Low to High</option>
-              <option value="price-desc">Price: High to Low</option>
-              <option value="rating">Top Rated</option>
+              <option value="popular">{locale === 'bn' ? 'সবচেয়ে জনপ্রিয়' : 'Most Popular'}</option>
+              <option value="newest">{locale === 'bn' ? 'নতুন এসেছে' : 'Newest Arrivals'}</option>
+              <option value="price_asc">{locale === 'bn' ? 'দাম: কম থেকে বেশি' : 'Price: Low to High'}</option>
+              <option value="price_desc">{locale === 'bn' ? 'দাম: বেশি থেকে কম' : 'Price: High to Low'}</option>
+              <option value="rating">{locale === 'bn' ? 'সর্বোচ্চ রেটিং' : 'Top Rated'}</option>
             </select>
           </div>
         </div>
       </div>
 
-      <div className="grid lg:grid-cols-[260px_minmax(0,1fr)] gap-6 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-[260px_minmax(0,1fr)] gap-6 items-start min-w-0">
         <aside className="hidden lg:block bg-white rounded-2xl border border-[#E4EBF0] p-4 sticky top-[116px]">
           {filterPanel}
         </aside>
 
-        <div className="space-y-6">
+        <div className="space-y-6 min-w-0">
           {loading ? (
             <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4">
               {Array.from({ length: 8 }).map((_, idx) => (
@@ -477,13 +613,15 @@ export function ShopPage({
             </div>
           ) : items.length === 0 ? (
             <div className="bg-white rounded-2xl border border-[#E4EBF0] p-12 text-center space-y-3">
-              <p className="text-sm font-semibold text-[#11222B]">No products match your filters.</p>
+              <p className="text-sm font-semibold text-[#11222B]">
+                {locale === 'bn' ? 'আপনার ফিল্টারের সাথে কোনো পণ্য মেলেনি।' : 'No products match your filters.'}
+              </p>
               <button
                 type="button"
                 onClick={resetFilters}
                 className="px-4 py-2 rounded-lg bg-[#06718B] text-white text-xs font-semibold"
               >
-                Clear Filters
+                {locale === 'bn' ? 'ফিল্টার মুছুন' : 'Clear Filters'}
               </button>
             </div>
           ) : (
@@ -509,10 +647,10 @@ export function ShopPage({
                     onClick={() => setPage((p) => Math.max(1, p - 1))}
                     className="px-3.5 py-2 rounded-lg border border-[#D5DFE6] bg-white text-xs font-semibold disabled:opacity-40"
                   >
-                    Previous
+                    {locale === 'bn' ? 'আগের পেজ' : 'Previous'}
                   </button>
                   <span className="text-xs font-medium text-[#5A6D78] tabular-nums">
-                    Page {page} of {totalPages}
+                    {locale === 'bn' ? `পেজ ${page} / ${totalPages}` : `Page ${page} of ${totalPages}`}
                   </span>
                   <button
                     type="button"
@@ -520,7 +658,7 @@ export function ShopPage({
                     onClick={() => setPage((p) => p + 1)}
                     className="px-3.5 py-2 rounded-lg border border-[#D5DFE6] bg-white text-xs font-semibold disabled:opacity-40"
                   >
-                    Next
+                    {locale === 'bn' ? 'পরের পেজ' : 'Next'}
                   </button>
                 </div>
               )}
@@ -530,12 +668,23 @@ export function ShopPage({
       </div>
 
       {mobileFilterOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
+        <div
+          className="fixed inset-0 z-50 lg:hidden flex"
+          role="dialog"
+          aria-modal="true"
+          aria-label={locale === 'bn' ? 'ক্যাটালগ ফিল্টার' : 'Filter catalog'}
+        >
           <div className="fixed inset-0 bg-slate-950/40" onClick={() => setMobileFilterOpen(false)} />
           <div className="relative z-10 w-80 max-w-[85vw] bg-white h-full overflow-y-auto p-5 space-y-4">
             <div className="flex items-center justify-between border-b border-[#E4EBF0] pb-3">
-              <span className="font-bold text-sm">Filter Catalog</span>
-              <button type="button" onClick={() => setMobileFilterOpen(false)}>
+              <span className="font-bold text-sm">
+                {locale === 'bn' ? 'ক্যাটালগ ফিল্টার' : 'Filter Catalog'}
+              </span>
+              <button
+                type="button"
+                aria-label={locale === 'bn' ? 'ফিল্টার বন্ধ করুন' : 'Close filters'}
+                onClick={() => setMobileFilterOpen(false)}
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>

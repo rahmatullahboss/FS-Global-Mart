@@ -71,13 +71,26 @@ catalogRouter.get(
   })
 );
 
-function parseProductQuery(q: Record<string, unknown>) {
+export function parseProductQuery(q: Record<string, unknown>) {
   const numOpt = (v: unknown) => {
     if (v === undefined || v === null || v === '') return undefined;
     const n = Number(v);
     return Number.isFinite(n) ? n : undefined;
   };
   const boolOpt = (v: unknown) => v === 'true' || v === '1' || v === true;
+
+  const rawSort = typeof q.sort === 'string' ? q.sort.trim() : 'popular';
+  const normalizedSort =
+    rawSort === 'price-asc'
+      ? 'price_asc'
+      : rawSort === 'price-desc'
+        ? 'price_desc'
+        : rawSort;
+  const sort = (
+    ['popular', 'price_asc', 'price_desc', 'rating', 'newest'].includes(normalizedSort)
+      ? normalizedSort
+      : 'popular'
+  ) as 'popular' | 'price_asc' | 'price_desc' | 'rating' | 'newest';
 
   return {
     q: typeof q.q === 'string' ? q.q.trim() : undefined,
@@ -89,15 +102,10 @@ function parseProductQuery(q: Record<string, unknown>) {
     minPrice: numOpt(q.minPrice),
     maxPrice: numOpt(q.maxPrice),
     availability: typeof q.availability === 'string' ? q.availability.trim() : undefined,
-    inStockOnly: boolOpt(q.inStockOnly),
-    flashSaleOnly: boolOpt(q.flashSaleOnly),
-    freeDeliveryOnly: boolOpt(q.freeDeliveryOnly),
-    sort: (typeof q.sort === 'string' ? q.sort : 'popular') as
-      | 'popular'
-      | 'price_asc'
-      | 'price_desc'
-      | 'rating'
-      | 'newest',
+    inStockOnly: boolOpt(q.inStockOnly) || boolOpt(q.inStock),
+    flashSaleOnly: boolOpt(q.flashSaleOnly) || boolOpt(q.flashSale),
+    freeDeliveryOnly: boolOpt(q.freeDeliveryOnly) || boolOpt(q.freeDelivery),
+    sort,
     page: numOpt(q.page) ?? 1,
     limit: numOpt(q.limit) ?? 24,
   };

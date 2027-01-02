@@ -7,6 +7,7 @@ import { contactInquiries, incompleteCheckouts } from '../db/schema';
 import { asyncHandler, AppError, ok } from '../middleware/errorHandler';
 import { validateBody } from '../middleware/validate';
 import { rateLimit, rejectHoneypot, verifyTurnstile } from '../middleware/rateLimit';
+import { resolveCustomerFromRequest } from '../middleware/auth';
 import { setPrivateNoStore } from '../middleware/cache';
 import { getStoreSettings } from '../services/catalog';
 import { evaluateCustomerRisk } from '../services/risk';
@@ -192,8 +193,10 @@ checkoutRouter.post(
         ? req.headers['idempotency-key'].trim()
         : undefined;
 
+    const customer = await resolveCustomerFromRequest(req);
     const { order, idempotentReplay } = await createOrderAtomic({
       ...body,
+      customerId: customer?.id,
       idempotencyKey: headerIdem || body.idempotencyKey,
     });
 

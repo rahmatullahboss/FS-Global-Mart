@@ -18,6 +18,7 @@ declare global {
 let initializedPixelId = '';
 let initializedGtmId = '';
 let initializedGa4Id = '';
+let lastPixelPageViewPath = '';
 
 export function initStoreAnalytics(settings: StoreSettings): void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -47,7 +48,11 @@ export function initStoreAnalytics(settings: StoreSettings): void {
       document.head.appendChild(script);
     }
     window.fbq('init', pixelId);
-    window.fbq('track', 'PageView');
+    const currentPath = window.location.pathname + window.location.search;
+    if (lastPixelPageViewPath !== currentPath) {
+      lastPixelPageViewPath = currentPath;
+      window.fbq('track', 'PageView');
+    }
   }
 
   const gtmId = (settings.store.gtmId || '').trim().toUpperCase();
@@ -66,8 +71,10 @@ export function initStoreAnalytics(settings: StoreSettings): void {
     initializedGa4Id = ga4Id;
     window.dataLayer = window.dataLayer || [];
     if (!window.gtag) {
-      window.gtag = (...args: unknown[]) => {
-        window.dataLayer?.push(args as unknown as Record<string, unknown>);
+      window.gtag = function gtag() {
+        // GA4 requires pushing the Arguments object, not a plain array
+        // eslint-disable-next-line prefer-rest-params
+        window.dataLayer?.push(arguments as unknown as Record<string, unknown>);
       };
     }
     const script = document.createElement('script');
@@ -81,7 +88,8 @@ export function initStoreAnalytics(settings: StoreSettings): void {
 
 export function trackPageView(path: string): void {
   if (typeof window === 'undefined') return;
-  if (window.fbq && initializedPixelId) {
+  if (window.fbq && initializedPixelId && lastPixelPageViewPath !== path) {
+    lastPixelPageViewPath = path;
     window.fbq('track', 'PageView');
   }
   if (window.dataLayer) {

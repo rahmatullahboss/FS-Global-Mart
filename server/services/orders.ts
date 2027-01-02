@@ -40,6 +40,7 @@ import type {
 
 export interface CreateOrderInput {
   idempotencyKey?: string;
+  customerId?: string;
   channel?: OrderChannel;
   customerName: string;
   phone: string;
@@ -499,6 +500,7 @@ export async function createOrderAtomic(
     await tx.insert(orders).values({
       id: orderId,
       orderNo,
+      customerId: input.customerId ?? null,
       idempotencyKey: idemKey,
       cartHash,
       channel: input.channel ?? 'storefront',

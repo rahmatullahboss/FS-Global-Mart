@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, ne, or } from 'drizzle-orm';
 import { getDb } from '../db/client';
 import {
   customerAddresses,
@@ -18,6 +18,7 @@ import {
   extractBearerOrCookieToken,
   hashPassword,
   requireCustomer,
+  resolveCustomerFromRequest,
   revokeSession,
   setSessionCookie,
   verifyPassword,
@@ -25,6 +26,7 @@ import {
 import { rateLimit, rejectHoneypot, verifyTurnstile } from '../middleware/rateLimit';
 import { setPrivateNoStore } from '../middleware/cache';
 import { hydrateOrdersByIds } from '../services/orders';
+import { hydrateProductsByIds } from '../services/catalog';
 import { getEnv } from '../config/env';
 import { validateAndNormalizeBdPhone } from '../../src/shared/bd';
 
@@ -78,6 +80,7 @@ accountRouter.get(
     res.json(
       ok({
         googleClientId: env.GOOGLE_CLIENT_ID ?? null,
+        turnstileSiteKey: env.TURNSTILE_SITE_KEY ?? null,
       })
     );
   })
@@ -333,6 +336,10 @@ accountRouter.get(
     const custId = req.customer!.id;
 
     const custPhone = req.customer!.phone;
+    const orderWhere = custPhone
+      ? or(eq(orders.customerId, custId), eq(orders.phone, custPhone))
+      : eq(orders.customerId, custId);
+
     const [custRows, addrRows, orderIdRows, ticketRows] = await Promise.all([
       db.select().from(customers).where(eq(customers.id, custId)).limit(1),
       db
@@ -340,14 +347,12 @@ accountRouter.get(
         .from(customerAddresses)
         .where(eq(customerAddresses.customerId, custId))
         .orderBy(desc(customerAddresses.isDefault), desc(customerAddresses.createdAt)),
-      custPhone
-        ? db
-            .select({ id: orders.id })
-            .from(orders)
-            .where(eq(orders.phone, custPhone))
-            .orderBy(desc(orders.createdAt))
-            .limit(50)
-        : Promise.resolve([]),
+      db
+        .select({ id: orders.id })
+        .from(orders)
+        .where(orderWhere)
+        .orderBy(desc(orders.createdAt))
+        .limit(50),
       custPhone
         ? db
             .select()
@@ -428,13 +433,47 @@ accountRouter.patch(
         phoneUpdate = parsed.local;
       }
     }
+    const emailUpdate =
+      body.email !== undefined
+        ? body.email.trim()
+          ? body.email.trim().toLowerCase()
+          : null
+        : undefined;
+
+    if (phoneUpdate) {
+      const [dupPhone] = await db
+        .select({ id: customers.id })
+        .from(customers)
+        .where(and(eq(customers.phone, phoneUpdate), ne(customers.id, req.customer!.id)))
+        .limit(1);
+      if (dupPhone) {
+        throw new AppError(
+          409,
+          'PHONE_EXISTS',
+          'This mobile number is already linked to another account.'
+        );
+      }
+    }
+    if (emailUpdate) {
+      const [dupEmail] = await db
+        .select({ id: customers.id })
+        .from(customers)
+        .where(and(eq(customers.email, emailUpdate), ne(customers.id, req.customer!.id)))
+        .limit(1);
+      if (dupEmail) {
+        throw new AppError(
+          409,
+          'EMAIL_EXISTS',
+          'This email address is already linked to another account.'
+        );
+      }
+    }
+
     await db
       .update(customers)
       .set({
         name: body.name,
-        ...(body.email !== undefined
-          ? { email: body.email.trim() ? body.email.trim().toLowerCase() : null }
-          : {}),
+        ...(emailUpdate !== undefined ? { email: emailUpdate } : {}),
         ...(phoneUpdate !== undefined ? { phone: phoneUpdate } : {}),
       })
       .where(eq(customers.id, req.customer!.id));
@@ -569,14 +608,42 @@ const ticketSchema = z.object({
   orderNo: z.string().trim().max(40).optional(),
   category: z.enum(['order', 'delivery', 'exchange', 'refund', 'general']).default('general'),
   message: z.string().trim().min(5).max(1500),
+  phone: z.string().trim().max(20).optional(),
+  customerName: z.string().trim().max(100).optional(),
+  website: z.string().optional(),
 });
 
 accountRouter.post(
   ['/account/tickets', '/support/tickets'],
-  requireCustomer,
+  rateLimit({ keyPrefix: 'support-ticket', maxRequests: 12, windowSeconds: 600 }),
+  rejectHoneypot,
   validateBody(ticketSchema),
   asyncHandler(async (req, res) => {
+    setPrivateNoStore(res);
     const body = req.body as z.infer<typeof ticketSchema>;
+    const customer = await resolveCustomerFromRequest(req);
+
+    let resolvedPhone = customer?.phone ?? '';
+    if (!resolvedPhone && body.phone) {
+      const parsed = validateAndNormalizeBdPhone(body.phone);
+      if (!parsed.valid) {
+        throw new AppError(400, 'INVALID_PHONE', 'Valid 11-digit BD mobile number is required.');
+      }
+      resolvedPhone = parsed.local;
+    } else if (!customer) {
+      const parsed = validateAndNormalizeBdPhone(body.phone ?? '');
+      if (!parsed.valid) {
+        throw new AppError(400, 'INVALID_PHONE', 'Valid 11-digit BD mobile number is required.');
+      }
+      resolvedPhone = parsed.local;
+    }
+
+    const resolvedName = (
+      customer?.name ||
+      (body.customerName && body.customerName.trim().length >= 2 ? body.customerName.trim() : '') ||
+      'Guest Customer'
+    ).slice(0, 100);
+
     const db = getDb();
     const id = `tkt-${crypto.randomUUID()}`;
     const ticketNo = `TKT-${Date.now().toString().slice(-6)}`;
@@ -584,8 +651,8 @@ accountRouter.post(
     await db.insert(supportTickets).values({
       id,
       ticketNo,
-      userPhone: req.customer!.phone,
-      customerName: req.customer!.name,
+      userPhone: resolvedPhone,
+      customerName: resolvedName,
       subject: body.subject,
       orderNo: body.orderNo ?? null,
       category: body.category,
@@ -598,8 +665,8 @@ accountRouter.post(
       ok({
         id,
         ticketNo,
-        userPhone: req.customer!.phone,
-        customerName: req.customer!.name,
+        userPhone: resolvedPhone,
+        customerName: resolvedName,
         subject: body.subject,
         orderNo: body.orderNo || undefined,
         category: body.category,
@@ -633,7 +700,19 @@ accountRouter.get(
   '/wishlist',
   asyncHandler(async (req, res) => {
     const productIds = parseWishlistCookie(req.headers.cookie);
-    res.json(ok({ productIds }));
+    const shouldHydrate = req.query.hydrate === 'true' || req.query.hydrate === '1';
+    if (!shouldHydrate) {
+      res.json(ok({ productIds }));
+      return;
+    }
+    const hydrated = await hydrateProductsByIds(productIds, false);
+    const activeById = new Map(
+      hydrated.filter((p) => (p.status ?? 'active') === 'active').map((p) => [p.id, p])
+    );
+    const orderedProducts = productIds
+      .map((id) => activeById.get(id))
+      .filter((p): p is NonNullable<typeof p> => Boolean(p));
+    res.json(ok({ productIds, products: orderedProducts }));
   })
 );
 

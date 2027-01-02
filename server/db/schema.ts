@@ -364,6 +364,7 @@ export const orders = pgTable(
   {
     id: text('id').primaryKey(),
     orderNo: text('order_no').notNull(),
+    customerId: text('customer_id'),
     idempotencyKey: text('idempotency_key').notNull(),
     cartHash: text('cart_hash').notNull().default(''),
     channel: text('channel').notNull().default('storefront'),
@@ -399,6 +400,7 @@ export const orders = pgTable(
   (t) => [
     uniqueIndex('orders_order_no_uidx').on(t.orderNo),
     uniqueIndex('orders_idempotency_key_uidx').on(t.idempotencyKey),
+    index('orders_customer_id_created_idx').on(t.customerId, t.createdAt),
     index('orders_phone_created_idx').on(t.phone, t.createdAt),
     index('orders_status_created_idx').on(t.status, t.createdAt),
     index('orders_phone_cart_created_idx').on(t.phone, t.cartHash, t.createdAt),
