@@ -463,7 +463,7 @@ export default function App() {
           ))}
         </nav>
 
-        <div className="p-2.5 border-t border-[#EEF3F6] grid grid-cols-3 gap-1.5">
+        <div className="p-2.5 border-t border-[#EEF3F6] grid grid-cols-2 gap-1.5">
           <button
             type="button"
             onClick={() => setLocale((l) => (l === 'en' ? 'bn' : 'en'))}
@@ -483,23 +483,6 @@ export default function App() {
           >
             <Headphones className="w-4 h-4 text-[#06718B]" />
             <span>Support</span>
-          </a>
-          <a
-            href="/admin"
-            onClick={(e) => {
-              e.preventDefault();
-              navigate('/admin');
-            }}
-            className={`flex flex-col items-center justify-center gap-1 py-2 rounded-lg text-[11px] font-medium ${
-              route.name === 'admin'
-                ? 'bg-[#06718B] text-white'
-                : 'bg-[#F4F8FA] hover:bg-[#E6F4F7] text-[#11222B]'
-            }`}
-          >
-            <LayoutDashboard
-              className={`w-4 h-4 ${route.name === 'admin' ? 'text-white' : 'text-[#06718B]'}`}
-            />
-            <span>Admin</span>
           </a>
         </div>
       </aside>
@@ -696,7 +679,6 @@ export default function App() {
               { path: '/delivery-info', label: locale === 'bn' ? 'ডেলিভারি তথ্য' : 'Delivery Info', active: route.name === 'shipping' },
               { path: '/track', label: locale === 'bn' ? 'অর্ডার ট্র্যাক' : 'Track Order', active: route.name === 'track' },
               { path: '/lp/royal-cotton-panjabi', label: locale === 'bn' ? 'কম্বো অফার' : 'Combo Offer', active: route.name === 'funnel' },
-              { path: '/admin', label: 'Admin', active: route.name === 'admin' },
             ].map((nav) => (
               <a
                 key={nav.path}
@@ -944,8 +926,21 @@ export default function App() {
           </div>
 
           <div className="max-w-[1280px] mx-auto mt-8 pt-4 border-t border-[#EEF3F6] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#7B8E99]">
-            <span>© 2026 {settings.store.storeName}. All rights reserved.</span>
-            <span>bKash · Nagad · SSLCommerz · Steadfast · Pathao · RedX</span>
+            <div className="flex items-center gap-2">
+              <span>© 2026 {settings.store.storeName}. All rights reserved.</span>
+              <span aria-hidden="true">·</span>
+              <a
+                href="/admin"
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigate('/admin');
+                }}
+                className="text-[#9AABB5] hover:text-[#06718B] transition-colors"
+              >
+                Admin
+              </a>
+            </div>
+            <span>Cash on Delivery · Nationwide Shipping</span>
           </div>
         </footer>
       </div>
@@ -1030,23 +1025,13 @@ export default function App() {
                 </a>
               ))}
             </div>
-            <div className="pt-3 border-t border-[#EEF3F6] grid grid-cols-3 gap-2">
+            <div className="pt-3 border-t border-[#EEF3F6] grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => setLocale((l) => (l === 'en' ? 'bn' : 'en'))}
                 className="py-2 text-xs font-semibold rounded-lg bg-[#F4F8FA]"
               >
                 {locale === 'en' ? 'বাংলা' : 'EN'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  navigate('/admin');
-                }}
-                className="py-2 text-xs font-semibold rounded-lg bg-[#06718B] text-white"
-              >
-                Admin
               </button>
               <button
                 type="button"
