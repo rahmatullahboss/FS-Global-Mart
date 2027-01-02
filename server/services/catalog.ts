@@ -203,6 +203,7 @@ export async function hydrateProductsByIds(
     arr.push({
       id: v.id,
       sku: v.sku,
+      barcode: v.barcode ?? undefined,
       label: v.label,
       size: v.size ?? undefined,
       color: v.color ?? undefined,
@@ -411,6 +412,7 @@ export interface ProductQueryParams {
   page?: number;
   limit?: number;
   includeDrafts?: boolean;
+  status?: 'all' | 'active' | 'draft' | 'archived';
 }
 
 export async function queryProductsServerSide(params: ProductQueryParams): Promise<{
@@ -448,7 +450,9 @@ export async function queryProductsServerSide(params: ProductQueryParams): Promi
   // 2. Indexed PostgreSQL fallback (with Banglish expansion + pg_trgm/ILIKE)
   const db = getDb();
   const conditions = [];
-  if (!params.includeDrafts) {
+  if (params.status && params.status !== 'all') {
+    conditions.push(eq(products.status, params.status));
+  } else if (!params.includeDrafts) {
     conditions.push(eq(products.status, 'active'));
   }
 
@@ -537,7 +541,7 @@ export async function queryProductsServerSide(params: ProductQueryParams): Promi
         OR ${products.titleBn} ILIKE ${pattern}
         OR ${products.brandName} ILIKE ${pattern}
         OR ${products.banglishTokens}::text ILIKE ${pattern}
-        OR EXISTS (SELECT 1 FROM product_variants pv WHERE pv.product_id = ${products.id} AND pv.sku ILIKE ${pattern})
+        OR EXISTS (SELECT 1 FROM product_variants pv WHERE pv.product_id = ${products.id} AND (pv.sku ILIKE ${pattern} OR pv.barcode ILIKE ${pattern}))
       )`;
     });
     if (tokenConds.length > 0) {

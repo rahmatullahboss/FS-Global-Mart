@@ -13,17 +13,32 @@ let dbInstance: Database | null = null;
  * Creates a fresh request-scoped Pool + Drizzle instance (used by Cloudflare Workers
  * with Hyperdrive, since I/O objects cannot be shared across Worker requests).
  */
-export function createRequestDb(connectionString: string, max = 5): { pool: Pool; db: Database } {
+export function createRequestDb(
+  connectionString: string,
+  max = 5
+): { pool: Pool; db: Database; close: () => Promise<void> } {
+  let isClosing = false;
   const pool = new Pool({
     connectionString,
     max,
     idleTimeoutMillis: 5_000,
     connectionTimeoutMillis: 10_000,
+    allowExitOnIdle: true,
   });
   pool.on('error', (err) => {
+    const msg = err instanceof Error ? err.message : String(err);
+    // Cloudflare Workers / Hyperdrive tears down idle TCP sockets at request end;
+    // real query errors reject their own promises and are logged by the error handler.
+    if (isClosing || msg.includes('This socket has been closed')) {
+      return;
+    }
     console.error('[db] Request PostgreSQL pool error:', err);
   });
-  return { pool, db: drizzle(pool, { schema }) };
+  const close = async () => {
+    isClosing = true;
+    await pool.end().catch(() => {});
+  };
+  return { pool, db: drizzle(pool, { schema }), close };
 }
 
 export function getPool(): Pool {

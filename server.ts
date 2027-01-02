@@ -3,12 +3,14 @@ import express from 'express';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import { getEnv } from './server/config/env';
-import { closeDbPool } from './server/db/client';
+import { closeDbPool, getPool } from './server/db/client';
+import { ensureAdditiveSchema } from './server/db/ensureSchema';
 import { createApp } from './server/app';
 import { configureMeilisearchIndex, processOutboxEventsBatch } from './server/services/meilisearch';
 
 async function startServer() {
   const env = getEnv();
+  await ensureAdditiveSchema(getPool());
   const app = createApp();
 
   if (env.NODE_ENV !== 'production') {

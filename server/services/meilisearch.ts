@@ -25,6 +25,7 @@ export interface MeiliProductDoc {
   subcategoryName: string;
   banglishTokens: string[];
   skus: string[];
+  barcodes: string[];
   sizes: string[];
   colors: string[];
   priceBdt: number;
@@ -127,6 +128,7 @@ export async function configureMeilisearchIndex(): Promise<boolean> {
         'subcategoryName',
         'banglishTokens',
         'skus',
+        'barcodes',
       ],
       filterableAttributes: [
         'categorySlug',
@@ -290,6 +292,9 @@ export async function buildMeiliDocForProduct(productId: string): Promise<MeiliP
   const sizes = Array.from(new Set(variants.map((v) => v.size).filter(Boolean))) as string[];
   const colors = Array.from(new Set(variants.map((v) => v.color).filter(Boolean))) as string[];
   const skus = variants.map((v) => v.sku);
+  const barcodes = Array.from(
+    new Set(variants.map((v) => (v.barcode || '').trim()).filter(Boolean))
+  );
 
   return {
     id: prod.id,
@@ -303,6 +308,7 @@ export async function buildMeiliDocForProduct(productId: string): Promise<MeiliP
     subcategoryName: sub ? `${sub.nameEn} ${sub.nameBn}` : '',
     banglishTokens: prod.banglishTokens ?? [],
     skus,
+    barcodes,
     sizes,
     colors,
     priceBdt: prod.priceBdt,

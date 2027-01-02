@@ -71,12 +71,44 @@ export function globalErrorHandler(
     return;
   }
 
-  const pgErr = err as { code?: string; constraint?: string; detail?: string; status?: number; message?: string };
+  const rawErr = err as {
+    code?: string;
+    constraint?: string;
+    detail?: string;
+    status?: number;
+    message?: string;
+    cause?: { code?: string; constraint?: string; detail?: string; message?: string };
+  };
+  const pgErr = rawErr?.code ? rawErr : rawErr?.cause && typeof rawErr.cause === 'object' ? rawErr.cause : rawErr;
 
   if (pgErr?.code === '23505') {
+    const constraint = pgErr.constraint || '';
+    let conflictMsg = 'A record with this unique value already exists.';
+    if (constraint.includes('sku')) {
+      conflictMsg = 'A product variant with this SKU already exists.';
+    } else if (constraint.includes('barcode')) {
+      conflictMsg = 'A product variant with this barcode already exists.';
+    } else if (constraint.includes('slug')) {
+      conflictMsg = 'A record with this URL slug already exists.';
+    } else if (constraint.includes('admin_users_email')) {
+      conflictMsg = 'A staff account with this email address already exists.';
+    } else if (constraint.includes('email')) {
+      conflictMsg = 'An account with this email address already exists.';
+    }
     res.status(409).json(
-      fail('CONFLICT', 'A record with this unique value already exists.', {
+      fail('CONFLICT', conflictMsg, {
         constraint: pgErr.constraint,
+        ...(pgErr.detail ? { detail: pgErr.detail } : {}),
+      })
+    );
+    return;
+  }
+
+  if (pgErr?.code === '23503') {
+    res.status(409).json(
+      fail('CONFLICT', 'This operation references a related record that does not exist or is still in use.', {
+        constraint: pgErr.constraint,
+        ...(pgErr.detail ? { detail: pgErr.detail } : {}),
       })
     );
     return;
@@ -89,13 +121,13 @@ export function globalErrorHandler(
     return;
   }
 
-  if (pgErr?.code === 'LIMIT_FILE_SIZE') {
+  if (rawErr?.code === 'LIMIT_FILE_SIZE') {
     res.status(413).json(fail('FILE_TOO_LARGE', 'Uploaded file exceeds the 5MB limit.'));
     return;
   }
 
-  if (typeof pgErr?.status === 'number' && pgErr.status >= 400 && pgErr.status < 500) {
-    res.status(pgErr.status).json(fail('BAD_REQUEST', pgErr.message || 'Invalid request.'));
+  if (typeof rawErr?.status === 'number' && rawErr.status >= 400 && rawErr.status < 500) {
+    res.status(rawErr.status).json(fail('BAD_REQUEST', rawErr.message || 'Invalid request.'));
     return;
   }
 

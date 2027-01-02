@@ -3,6 +3,7 @@ import { httpServerHandler } from 'cloudflare:node';
 import { createApp } from './app';
 import { parseEnvRecord } from './config/env';
 import { createRequestDb } from './db/client';
+import { ensureAdditiveSchema } from './db/ensureSchema';
 import {
   runWithRequestContext,
   type WorkerFetcher,
@@ -73,9 +74,10 @@ export default {
 
     const appEnv = buildAppEnvFromWorkerBindings(env, request.url);
     const usingHyperdrive = Boolean(env.HYPERDRIVE?.connectionString);
-    const { pool, db } = createRequestDb(appEnv.DATABASE_URL, 5);
+    const { pool, db, close } = createRequestDb(appEnv.DATABASE_URL, 5);
 
     try {
+      await ensureAdditiveSchema(pool);
       const response = await runWithRequestContext(
         {
           runtime: 'cloudflare-workers',
@@ -88,10 +90,10 @@ export default {
         },
         async () => expressHandler.fetch(request, env, ctx)
       );
-      ctx.waitUntil(pool.end().catch(() => {}));
+      ctx.waitUntil(close());
       return response;
     } catch (err) {
-      ctx.waitUntil(pool.end().catch(() => {}));
+      ctx.waitUntil(close());
       throw err;
     }
   },
@@ -104,7 +106,7 @@ export default {
     if (!env.MEILI_VPC && !env.MEILI_HOST) return;
     const appEnv = buildAppEnvFromWorkerBindings(env);
     const usingHyperdrive = Boolean(env.HYPERDRIVE?.connectionString);
-    const { pool, db } = createRequestDb(appEnv.DATABASE_URL, 2);
+    const { pool, db, close } = createRequestDb(appEnv.DATABASE_URL, 2);
 
     try {
       await runWithRequestContext(
@@ -122,7 +124,7 @@ export default {
         }
       );
     } finally {
-      ctx.waitUntil(pool.end().catch(() => {}));
+      ctx.waitUntil(close());
     }
   },
 };

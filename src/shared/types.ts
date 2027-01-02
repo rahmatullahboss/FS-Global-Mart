@@ -1,3 +1,5 @@
+import type { AdminPermission, AdminRole } from './permissions';
+
 export type Locale = 'en' | 'bn';
 
 export type DeliveryZone =
@@ -11,7 +13,7 @@ export type DeliveryZone =
 
 export type AvailabilityMode = 'ready_stock' | 'pre_order';
 
-export type PaymentMethod = 'cod' | 'partial_cod' | 'bkash' | 'nagad' | 'sslcommerz';
+export type PaymentMethod = 'cod' | 'partial_cod' | 'bkash' | 'nagad' | 'sslcommerz' | 'card' | 'pos_cash';
 
 export type OrderChannel =
   | 'storefront'
@@ -70,6 +72,7 @@ export type VisualPreset =
 export interface ProductVariant {
   id: string;
   sku: string;
+  barcode?: string;
   label: string;
   size?: string;
   color?: string;
@@ -304,7 +307,7 @@ export interface OrderRecord {
   totalBdt: number;
   advanceRequiredBdt: number;
   paymentMethod: PaymentMethod;
-  paymentStatus: 'unpaid' | 'pending_verification' | 'partial_paid' | 'paid';
+  paymentStatus: 'unpaid' | 'pending_verification' | 'partial_paid' | 'paid' | 'refunded';
   paymentGatewayNote?: string;
   status: OrderStatus;
   riskScore: number;
@@ -418,7 +421,7 @@ export interface SupportTicket {
   orderNo?: string;
   category: 'order' | 'delivery' | 'exchange' | 'refund' | 'general';
   message: string;
-  status: 'open' | 'in_review' | 'resolved';
+  status: 'open' | 'in_review' | 'in_progress' | 'resolved';
   adminReply?: string;
   createdAt: string;
   updatedAt: string;
@@ -431,6 +434,7 @@ export interface ContactInquiry {
   email: string;
   subject: string;
   message: string;
+  status?: 'open' | 'resolved';
   createdAt: string;
 }
 
@@ -486,15 +490,69 @@ export interface OverviewMetrics {
   courierFeeBdt: number;
   rtoLossBdt: number;
   netProfitBdt: number;
+  hasDeliveredCogs?: boolean;
+  financialRestricted?: boolean;
   totalOrders: number;
   deliveredOrders: number;
   returnedOrders: number;
   pendingConfirmation: number;
+  lowStockCount?: number;
+  outOfStockCount?: number;
+  unreadInquiries?: number;
   incompleteLeads: number;
   openTickets: number;
   totalCustomers: number;
   rtoByReason: Array<{ reason: ReturnReason; label: string; count: number; lossBdt: number }>;
   channelBreakdown: Array<{ channel: OrderChannel; orders: number; revenueBdt: number }>;
+}
+
+export interface AdminStaffMember {
+  id: string;
+  email: string;
+  name: string;
+  phone: string | null;
+  role: AdminRole;
+  isActive: boolean;
+  useCustomPermissions: boolean;
+  customPermissions: AdminPermission[];
+  effectivePermissions: AdminPermission[];
+  lastLoginAt: string | null;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminSessionUser {
+  id: string;
+  email: string;
+  name: string;
+  phone?: string | null;
+  role: AdminRole;
+  isActive?: boolean;
+  useCustomPermissions?: boolean;
+  permissions: AdminPermission[];
+}
+
+export interface InventoryVariantRow {
+  variantId: string;
+  productId: string;
+  productSlug: string;
+  productTitleEn: string;
+  productTitleBn: string;
+  productStatus: 'active' | 'draft' | 'archived';
+  imageUrl?: string;
+  sku: string;
+  barcode: string | null;
+  label: string;
+  size?: string;
+  color?: string;
+  priceBdt: number;
+  compareAtBdt?: number;
+  costPriceBdt: number;
+  stockQty: number;
+  reservedQty: number;
+  deliveredQty: number;
+  weightGrams: number;
 }
 
 export interface ZoneRateConfig {

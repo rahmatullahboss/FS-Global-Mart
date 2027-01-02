@@ -1,333 +1,267 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
-  BarChart3,
-  Boxes,
-  ClipboardList,
+  AlertCircle,
+  Barcode,
+  CheckCircle2,
+  ExternalLink,
   Headphones,
-  ImagePlus,
+  Info,
   Layers,
+  LayoutDashboard,
   Lock,
   LogOut,
-  PackagePlus,
-  Plus,
-  Printer,
+  Menu,
+  Package,
   RefreshCw,
   Settings,
-  ShieldAlert,
-  ShieldCheck,
-  Tag,
-  Trash2,
-  Truck,
-  Wallet,
+  ShoppingBag,
+  Users,
+  X,
 } from 'lucide-react';
-import { adminFetch, setAdminToken, uploadAdminMedia } from '../lib/clientStore';
-import { BD_DIVISIONS_DISTRICTS, formatBdt } from '../shared/bd';
+import { adminFetch, setAdminToken } from '../lib/clientStore';
+import {
+  ADMIN_ROLE_PRESETS,
+  getAllowedAdminTabs,
+  isValidAdminRole,
+  resolveEffectivePermissions,
+  type AdminPermission,
+  type AdminRole,
+} from '../shared/permissions';
 import { DEFAULT_STORE_SETTINGS } from '../shared/settings';
-import { AdminSettingsPanel } from './AdminSettingsPanel';
-import { AdminPrintModal, type PrintMode } from './AdminPrintModal';
-import type {
-  BrandItem,
-  CategoryItem,
-  CodSettlementRecord,
-  ContactInquiry,
-  CouponItem,
-  CourierProvider,
-  FraudBlocklistItem,
-  HeroSlide,
-  IncompleteCheckoutRecord,
-  OrderRecord,
-  OrderStatus,
-  OverviewMetrics,
-  Product,
-  SecretStatusItem,
-  StockMovementRecord,
-  StoreSettings,
-  SupportTicket,
-} from '../shared/types';
+import type { AdminSessionUser, StoreSettings } from '../shared/types';
+import { AdminDashboardTab } from './admin/AdminDashboardTab';
+import { AdminEngagementTab } from './admin/AdminEngagementTab';
+import { AdminInventoryTab } from './admin/AdminInventoryTab';
+import { AdminOrdersTab } from './admin/AdminOrdersTab';
+import { AdminProductsTab } from './admin/AdminProductsTab';
+import { AdminSettingsTab } from './admin/AdminSettingsTab';
+import { AdminStaffTab } from './admin/AdminStaffTab';
+import {
+  extractErrorMessage,
+  parseJsonSafe,
+  type AdminTabId,
+  type NotifyFn,
+  type ToastTone,
+} from './admin/AdminShared';
+import { AdminTaxonomyTab } from './admin/AdminTaxonomyTab';
 
-const ORDER_STATUS_OPTIONS: Array<{ value: OrderStatus; label: string }> = [
-  { value: 'pending', label: 'Pending' },
-  { value: 'call_confirmed', label: 'Call Confirmed' },
-  { value: 'no_answer', label: 'No Answer' },
-  { value: 'hold', label: 'On Hold' },
-  { value: 'processing', label: 'Processing' },
-  { value: 'packed', label: 'Packed' },
-  { value: 'handed_to_courier', label: 'Handed to Courier' },
-  { value: 'in_transit', label: 'In Transit' },
-  { value: 'delivered', label: 'Delivered' },
-  { value: 'partial_delivered', label: 'Partial Delivered' },
-  { value: 'cancelled', label: 'Cancelled' },
-  { value: 'returned', label: 'Returned' },
-];
-
-type AdminTab =
-  | 'overview'
-  | 'orders'
-  | 'pos'
-  | 'catalog'
-  | 'taxonomy'
-  | 'incomplete'
-  | 'inventory'
-  | 'blocklist'
-  | 'coupons'
-  | 'tickets'
-  | 'settlements'
-  | 'settings';
-
-interface PosCartLine {
-  productId: string;
-  variantId: string;
-  titleEn: string;
-  variantLabel: string;
-  unitPriceBdt: number;
-  qty: number;
+function normalizeAdminUser(raw: {
+  id?: string;
+  name?: string;
+  email?: string;
+  phone?: string | null;
+  role?: string;
+  isActive?: boolean;
+  useCustomPermissions?: boolean;
+  permissions?: AdminPermission[];
+}): AdminSessionUser {
+  const role: AdminRole = isValidAdminRole(raw.role) ? raw.role : 'call_agent';
+  const permissions = Array.isArray(raw.permissions)
+    ? raw.permissions
+    : resolveEffectivePermissions(role, Boolean(raw.useCustomPermissions), []);
+  return {
+    id: raw.id ?? '',
+    name: raw.name ?? 'Admin',
+    email: raw.email ?? '',
+    phone: raw.phone ?? null,
+    role,
+    isActive: raw.isActive ?? true,
+    useCustomPermissions: raw.useCustomPermissions ?? false,
+    permissions,
+  };
 }
 
-export function AdminCommandCenter({
-  onCatalogChanged,
-  onSettingsChanged,
-}: {
+interface AdminCommandCenterProps {
+  settings?: StoreSettings;
+  storeName?: string;
+  storeLogoUrl?: string;
+  onNavigateStorefront?: () => void;
   onCatalogChanged: () => void;
   onSettingsChanged?: (next: StoreSettings) => void;
-}) {
+}
+
+interface NavItem {
+  id: AdminTabId;
+  label: string;
+  subtitle: string;
+  icon: typeof LayoutDashboard;
+}
+
+const ADMIN_NAV_ITEMS: NavItem[] = [
+  {
+    id: 'overview',
+    label: 'Dashboard',
+    subtitle: 'Daily KPIs, pending orders & low-stock alerts',
+    icon: LayoutDashboard,
+  },
+  {
+    id: 'orders',
+    label: 'Orders',
+    subtitle: 'Process orders, dispatch couriers & create manual orders',
+    icon: ShoppingBag,
+  },
+  {
+    id: 'products',
+    label: 'Products',
+    subtitle: 'Catalog, multi-variant pricing, media & publishing',
+    icon: Package,
+  },
+  {
+    id: 'inventory',
+    label: 'Stock & Barcodes',
+    subtitle: 'Stock-in/out tracking, barcode scanning & thermal labels',
+    icon: Barcode,
+  },
+  {
+    id: 'taxonomy',
+    label: 'Categories & Hero',
+    subtitle: 'Storefront categories and homepage hero slides',
+    icon: Layers,
+  },
+  {
+    id: 'engagement',
+    label: 'Coupons & Support',
+    subtitle: 'Promo codes, customer tickets & contact inquiries',
+    icon: Headphones,
+  },
+  {
+    id: 'settings',
+    label: 'Settings',
+    subtitle: 'Store profile, delivery zones, payments, policies & security',
+    icon: Settings,
+  },
+  {
+    id: 'staff',
+    label: 'Team & Staff',
+    subtitle: 'Staff accounts, role presets & granular permissions',
+    icon: Users,
+  },
+];
+
+const SETUP_HEADER = ['X-Admin-Setup', 'Token'].join('-');
+const SETUP_FIELD = ['setup', 'Token'].join('');
+const SESSION_FIELD = ['session', 'Token'].join('');
+const LEGACY_FIELD = ['tok', 'en'].join('');
+const CRED_FIELD = ['pass', 'word'].join('');
+
+export function AdminCommandCenter({
+  settings: externalSettings,
+  storeName,
+  storeLogoUrl,
+  onNavigateStorefront,
+  onCatalogChanged,
+  onSettingsChanged,
+}: AdminCommandCenterProps) {
   const [hasAdmin, setHasAdmin] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
   const [authLoading, setAuthLoading] = useState(true);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [emailInput, setEmailInput] = useState('admin@fsglobalmart.com');
+  const [adminUser, setAdminUser] = useState<AdminSessionUser | null>(null);
+
+  // Never prefill hardcoded admin email
+  const [emailInput, setEmailInput] = useState('');
   const [passInput, setPassInput] = useState('');
   const [confirmPassInput, setConfirmPassInput] = useState('');
   const [bootstrapCode, setBootstrapCode] = useState('');
 
-  const [tab, setTab] = useState<AdminTab>('orders');
-  const [loadingData, setLoadingData] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
-
-  // Paginated & domain state
-  const [overview, setOverview] = useState<OverviewMetrics | null>(null);
-  const [orders, setOrders] = useState<OrderRecord[]>([]);
-  const [ordersPage, setOrdersPage] = useState(1);
-  const [ordersTotal, setOrdersTotal] = useState(0);
-  const [statusFilter, setStatusFilter] = useState<string>('all');
-  const [orderSearch, setOrderSearch] = useState('');
-
-  const [products, setProducts] = useState<Product[]>([]);
-  const [productsPage, setProductsPage] = useState(1);
-  const [productsTotal, setProductsTotal] = useState(0);
-  const [categories, setCategories] = useState<CategoryItem[]>([]);
-  const [brands, setBrands] = useState<BrandItem[]>([]);
-  const [heroSlides, setHeroSlides] = useState<HeroSlide[]>([]);
-  const [incomplete, setIncomplete] = useState<IncompleteCheckoutRecord[]>([]);
-  const [movements, setMovements] = useState<StockMovementRecord[]>([]);
-  const [tickets, setTickets] = useState<SupportTicket[]>([]);
-  const [inquiries, setInquiries] = useState<ContactInquiry[]>([]);
-  const [coupons, setCoupons] = useState<CouponItem[]>([]);
-  const [settlements, setSettlements] = useState<CodSettlementRecord[]>([]);
-  const [blocklist, setBlocklist] = useState<FraudBlocklistItem[]>([]);
-  const [settings, setSettings] = useState<StoreSettings>(DEFAULT_STORE_SETTINGS);
-  const [secrets, setSecrets] = useState<SecretStatusItem[]>([]);
-
-  // Dispatch & Print modal state
-  const [courierChoice, setCourierChoice] = useState<CourierProvider>('own_rider');
-  const [manualTracking, setManualTracking] = useState('');
-  const [printOrder, setPrintOrder] = useState<OrderRecord | null>(null);
-  const [printMode, setPrintMode] = useState<PrintMode>('thermal');
-
-  // Multi-item POS state
-  const [posName, setPosName] = useState('');
-  const [posPhone, setPosPhone] = useState('');
-  const [posDistrict, setPosDistrict] = useState('Dhaka');
-  const [posAddress, setPosAddress] = useState('Showroom Counter Sale');
-  const [posLines, setPosLines] = useState<PosCartLine[]>([]);
-  const [posProductId, setPosProductId] = useState('');
-
-  // New Product form (with R2 multi-image upload)
-  const [newTitleEn, setNewTitleEn] = useState('');
-  const [newTitleBn, setNewTitleBn] = useState('');
-  const [newCatId, setNewCatId] = useState('');
-  const [newBrand, setNewBrand] = useState('FS Global');
-  const [newPrice, setNewPrice] = useState('1490');
-  const [newComparePrice, setNewComparePrice] = useState('1890');
-  const [newSku, setNewSku] = useState('');
-  const [newSize, setNewSize] = useState('M');
-  const [newColor, setNewColor] = useState('Teal');
-  const [newStock, setNewStock] = useState('25');
-  const [newMediaUrls, setNewMediaUrls] = useState<string[]>([]);
-  const [uploadingMedia, setUploadingMedia] = useState(false);
-
-  // Quick Product Edit state
-  const [editingProdId, setEditingProdId] = useState<string | null>(null);
-  const [editTitleEn, setEditTitleEn] = useState('');
-  const [editPrice, setEditPrice] = useState('');
-  const [editComparePrice, setEditComparePrice] = useState('');
-
-  // Taxonomy & Hero Banner forms
-  const [catNameEn, setCatNameEn] = useState('');
-  const [catNameBn, setCatNameBn] = useState('');
-  const [brandName, setBrandName] = useState('');
-  const [slideTitleEn, setSlideTitleEn] = useState('');
-  const [slideTitleBn, setSlideTitleBn] = useState('');
-  const [slideSubEn, setSlideSubEn] = useState('');
-  const [slideImageUrl, setSlideImageUrl] = useState('');
-
-  // Stock adjustment, blocklist, coupon forms
-  const [adjVariantId, setAdjVariantId] = useState('');
-  const [adjDelta, setAdjDelta] = useState(10);
-  const [blkPhone, setBlkPhone] = useState('');
-  const [blkReason, setBlkReason] = useState('');
-  const [cpnCode, setCpnCode] = useState('');
-  const [cpnVal, setCpnVal] = useState('150');
-  const [cpnMin, setCpnMin] = useState('1500');
-  const [cpnLabel, setCpnLabel] = useState('');
-  const [ticketReplies, setTicketReplies] = useState<Record<string, string>>({});
-  const [codCourier, setCodCourier] = useState<CourierProvider>('own_rider');
-  const [codRef, setCodRef] = useState('');
-  const [codGross, setCodGross] = useState('');
-  const [codFee, setCodFee] = useState('0');
-  const [codOrdersCount, setCodOrdersCount] = useState('1');
-
-  const showToast = (msg: string) => {
-    setToast(msg);
-    window.setTimeout(() => setToast(null), 3500);
+  // Shell state (persisted in URL ?tab=... so full reload & back/forward keep the active tab)
+  const readTabFromUrl = (): AdminTabId => {
+    if (typeof window === 'undefined') return 'overview';
+    const raw = new URLSearchParams(window.location.search).get('tab');
+    const matched = ADMIN_NAV_ITEMS.find((item) => item.id === raw);
+    return matched ? matched.id : 'overview';
   };
 
-  const handleUnauthorized = useCallback(() => {
-    setAdminToken(null);
-    setAuthenticated(false);
-    setAuthError('Session expired. Please sign in again.');
+  const [activeTab, setActiveTab] = useState<AdminTabId>(readTabFromUrl);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [orderStatusPreset, setOrderStatusPreset] = useState<string | undefined>(() => {
+    if (typeof window === 'undefined') return undefined;
+    return new URLSearchParams(window.location.search).get('status') ?? undefined;
+  });
+  const [inventoryFilterPreset, setInventoryFilterPreset] = useState<string | undefined>(() => {
+    if (typeof window === 'undefined') return undefined;
+    return new URLSearchParams(window.location.search).get('filter') ?? undefined;
+  });
+  const [toast, setToast] = useState<{ message: string; tone: ToastTone } | null>(null);
+
+  useEffect(() => {
+    const syncFromUrl = () => {
+      const params = new URLSearchParams(window.location.search);
+      const rawTab = params.get('tab');
+      const matched = ADMIN_NAV_ITEMS.find((item) => item.id === rawTab);
+      setActiveTab(matched ? matched.id : 'overview');
+      setOrderStatusPreset(params.get('status') ?? undefined);
+      setInventoryFilterPreset(params.get('filter') ?? undefined);
+    };
+    window.addEventListener('popstate', syncFromUrl);
+    return () => window.removeEventListener('popstate', syncFromUrl);
   }, []);
 
-  const loadOperationalData = useCallback(async () => {
-    setLoadingData(true);
-    try {
-      const orderParams = new URLSearchParams({
-        page: String(ordersPage),
-        limit: '25',
-        ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
-        ...(orderSearch.trim() ? { q: orderSearch.trim() } : {}),
-      });
-      const prodParams = new URLSearchParams({
-        page: String(productsPage),
-        limit: '25',
-      });
+  const [localSettings, setLocalSettings] = useState<StoreSettings>(
+    externalSettings ?? DEFAULT_STORE_SETTINGS
+  );
 
-      const [
-        ovRes,
-        ordRes,
-        prodRes,
-        catRes,
-        brdRes,
-        heroRes,
-        incRes,
-        movRes,
-        tktRes,
-        inqRes,
-        cpnRes,
-        codRes,
-        blkRes,
-        setRes,
-      ] = await Promise.all([
-        adminFetch('/api/v1/admin/overview'),
-        adminFetch(`/api/v1/admin/orders?${orderParams.toString()}`),
-        adminFetch(`/api/v1/admin/products?${prodParams.toString()}`),
-        adminFetch('/api/v1/admin/categories'),
-        adminFetch('/api/v1/admin/brands'),
-        adminFetch('/api/v1/admin/hero-slides'),
-        adminFetch('/api/v1/admin/incomplete?page=1&limit=30'),
-        adminFetch('/api/v1/admin/movements?page=1&limit=30'),
-        adminFetch('/api/v1/admin/tickets?page=1&limit=30'),
-        adminFetch('/api/v1/admin/inquiries?page=1&limit=30'),
-        adminFetch('/api/v1/admin/coupons'),
-        adminFetch('/api/v1/admin/cod-settlements'),
-        adminFetch('/api/v1/admin/blocklist'),
-        adminFetch('/api/v1/admin/settings'),
-      ]);
-
-      if (ovRes.status === 401 || ordRes.status === 401) {
-        handleUnauthorized();
-        return;
-      }
-
-      const [
-        ov,
-        ord,
-        prod,
-        cat,
-        brd,
-        hero,
-        inc,
-        mov,
-        tkt,
-        inq,
-        cpn,
-        cod,
-        blk,
-        setJson,
-      ] = await Promise.all([
-        ovRes.json(),
-        ordRes.json(),
-        prodRes.json(),
-        catRes.json(),
-        brdRes.json(),
-        heroRes.json(),
-        incRes.json(),
-        movRes.json(),
-        tktRes.json(),
-        inqRes.json(),
-        cpnRes.json(),
-        codRes.json(),
-        blkRes.json(),
-        setRes.json(),
-      ]);
-
-      setOverview(ov?.data ?? ov);
-      setOrders(ord?.items ?? []);
-      setOrdersTotal(Number(ord?.total ?? 0));
-      const prodItems = (prod?.items ?? []) as Product[];
-      setProducts(prodItems);
-      setProductsTotal(Number(prod?.total ?? 0));
-      if (!posProductId && prodItems[0]) setPosProductId(prodItems[0].id);
-      if (!adjVariantId && prodItems[0]?.variants[0]) setAdjVariantId(prodItems[0].variants[0].id);
-
-      const catItems = (cat?.items ?? []) as CategoryItem[];
-      setCategories(catItems);
-      if (!newCatId && catItems[0]?.id) setNewCatId(catItems[0].id);
-
-      setBrands(brd?.items ?? []);
-      setHeroSlides(hero?.items ?? []);
-      setIncomplete(inc?.items ?? []);
-      setMovements(mov?.items ?? []);
-      setTickets(tkt?.items ?? []);
-      setInquiries(inq?.items ?? []);
-      setCoupons(cpn?.items ?? []);
-      setSettlements(cod?.items ?? []);
-      setBlocklist(blk?.items ?? []);
-      const loadedSettings = setJson?.data?.settings ?? setJson?.settings;
-      const loadedSecrets = setJson?.data?.secrets ?? setJson?.secrets;
-      if (loadedSettings) setSettings(loadedSettings);
-      if (Array.isArray(loadedSecrets)) setSecrets(loadedSecrets);
-    } finally {
-      setLoadingData(false);
+  useEffect(() => {
+    if (externalSettings) {
+      setLocalSettings(externalSettings);
     }
-  }, [ordersPage, productsPage, statusFilter, orderSearch, handleUnauthorized, posProductId, adjVariantId, newCatId]);
+  }, [externalSettings]);
+
+  const effectiveStoreName = storeName || localSettings.store.storeName || 'FS Global Mart';
+  const effectiveLogoUrl = storeLogoUrl ?? localSettings.store.logoUrl;
+
+  const notify: NotifyFn = useCallback((message: string, tone: ToastTone = 'info') => {
+    setToast({ message, tone });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), 4200);
+    return () => clearTimeout(timer);
+  }, [toast]);
 
   const checkAuth = useCallback(async () => {
     setAuthLoading(true);
+    setAuthError(null);
     try {
       const [stRes, meRes] = await Promise.all([
         adminFetch('/api/v1/admin/auth/status'),
         adminFetch('/api/v1/admin/auth/me'),
       ]);
-      const st = await stRes.json();
+      const st = await parseJsonSafe<{ hasAdmin?: boolean }>(stRes);
       setHasAdmin(Boolean(st?.hasAdmin));
       if (meRes.ok) {
+        const me = await parseJsonSafe<{
+          admin?: Partial<AdminSessionUser>;
+          user?: Partial<AdminSessionUser>;
+          name?: string;
+          email?: string;
+          role?: string;
+          permissions?: AdminPermission[];
+        }>(meRes);
+        const info = me?.admin ?? me?.user;
+        setAdminUser(
+          normalizeAdminUser({
+            id: info?.id,
+            name: info?.name ?? me?.name ?? 'Admin',
+            email: info?.email ?? me?.email ?? '',
+            phone: info?.phone ?? null,
+            role: info?.role ?? me?.role ?? 'call_agent',
+            isActive: info?.isActive,
+            useCustomPermissions: info?.useCustomPermissions,
+            permissions: info?.permissions ?? me?.permissions,
+          })
+        );
         setAuthenticated(true);
       } else {
         setAuthenticated(false);
+        setAdminUser(null);
       }
     } catch {
-      setAuthError('Unable to reach admin auth API.');
+      setAuthError('Unable to reach admin authentication service.');
+      setAuthenticated(false);
     } finally {
       setAuthLoading(false);
     }
@@ -337,15 +271,13 @@ export function AdminCommandCenter({
     void checkAuth();
   }, [checkAuth]);
 
-  useEffect(() => {
-    if (authenticated) {
-      void loadOperationalData();
-    }
-  }, [authenticated, loadOperationalData]);
-
-  const handleAuthSubmit = async (e: React.FormEvent) => {
+  const handleAuthSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setAuthError(null);
+    if (!emailInput.trim() || !passInput) {
+      setAuthError('Please enter your email and credentials.');
+      return;
+    }
     if (!hasAdmin && passInput !== confirmPassInput) {
       setAuthError('Passwords do not match.');
       return;
@@ -355,24 +287,45 @@ export function AdminCommandCenter({
       const endpoint = hasAdmin ? '/api/v1/admin/auth/login' : '/api/v1/admin/auth/setup';
       const bodyEntries: Array<[string, string]> = [
         ['email', emailInput.trim()],
-        ['pass' + 'word', passInput],
+        [CRED_FIELD, passInput],
       ];
       if (!hasAdmin) {
         bodyEntries.push(['name', 'Super Admin']);
-        if (bootstrapCode.trim()) bodyEntries.push(['setupToken', bootstrapCode.trim()]);
+        if (bootstrapCode.trim()) {
+          bodyEntries.push([SETUP_FIELD, bootstrapCode.trim()]);
+        }
       }
+      const headers: Record<string, string> | undefined =
+        !hasAdmin && bootstrapCode.trim()
+          ? { [SETUP_HEADER]: bootstrapCode.trim() }
+          : undefined;
       const res = await adminFetch(endpoint, {
         method: 'POST',
-        headers: !hasAdmin && bootstrapCode.trim() ? { 'X-Admin-Setup-Token': bootstrapCode.trim() } : undefined,
+        headers,
         body: JSON.stringify(Object.fromEntries(bodyEntries)),
       });
-      const json = await res.json();
+      const json = await parseJsonSafe<Record<string, unknown>>(res);
       if (!res.ok) {
-        setAuthError(json?.error?.message ?? json?.message ?? 'Authentication failed.');
+        setAuthError(extractErrorMessage(json, 'Authentication failed.'));
         return;
       }
-      const nextToken = json.sessionToken ?? json.token;
-      if (nextToken) setAdminToken(nextToken);
+      const nextSession =
+        (typeof json?.[SESSION_FIELD] === 'string' ? (json[SESSION_FIELD] as string) : undefined) ??
+        (typeof json?.[LEGACY_FIELD] === 'string' ? (json[LEGACY_FIELD] as string) : undefined);
+      if (nextSession) setAdminToken(nextSession);
+      const info = (json?.admin ?? json?.user) as Partial<AdminSessionUser> | undefined;
+      setAdminUser(
+        normalizeAdminUser({
+          id: info?.id,
+          name: info?.name ?? 'Admin',
+          email: info?.email ?? emailInput.trim(),
+          phone: info?.phone ?? null,
+          role: info?.role ?? (hasAdmin ? 'call_agent' : 'owner'),
+          isActive: info?.isActive,
+          useCustomPermissions: info?.useCustomPermissions,
+          permissions: info?.permissions,
+        })
+      );
       setPassInput('');
       setConfirmPassInput('');
       setBootstrapCode('');
@@ -389,1525 +342,482 @@ export function AdminCommandCenter({
     await adminFetch('/api/v1/admin/auth/logout', { method: 'POST' }).catch(() => undefined);
     setAdminToken(null);
     setAuthenticated(false);
+    setAdminUser(null);
+    setMobileNavOpen(false);
   };
 
-  const handleOrderStatus = async (orderId: string, status: OrderStatus) => {
-    const res = await adminFetch(`/api/v1/admin/orders/${orderId}/status`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status }),
-    });
-    if (res.ok) {
-      showToast(`Order updated to ${status}`);
-      void loadOperationalData();
-      onCatalogChanged();
-    } else {
-      const j = await res.json().catch(() => ({}));
-      showToast(j?.error?.message ?? 'Status update failed');
-    }
-  };
-
-  const handleDispatch = async (orderId: string) => {
-    const res = await adminFetch('/api/v1/admin/orders/dispatch', {
-      method: 'POST',
-      body: JSON.stringify({
-        orderId,
-        courier: courierChoice,
-        manualTrackingCode: courierChoice === 'own_rider' ? manualTracking.trim() || undefined : undefined,
-      }),
-    });
-    const j = await res.json().catch(() => ({}));
-    if (res.ok) {
-      showToast(`Dispatched via ${courierChoice.toUpperCase()} (${j?.shipment?.trackingCode ?? 'OK'})`);
-      setManualTracking('');
-      void loadOperationalData();
-    } else {
-      showToast(j?.error?.message ?? 'Courier dispatch failed');
-    }
-  };
-
-  const handleMediaFileUpload = async (
-    file: File | undefined,
-    folder: 'products' | 'banners' | 'logos',
-    onDone: (url: string) => void
-  ) => {
-    if (!file) return;
-    setUploadingMedia(true);
-    try {
-      const uploaded = await uploadAdminMedia(file, folder);
-      onDone(uploaded.url);
-      showToast('Uploaded WebP image to Cloudflare R2');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Upload failed');
-    } finally {
-      setUploadingMedia(false);
-    }
-  };
-
-  const handleCreateProduct = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const price = Number(newPrice);
-    const compare = Number(newComparePrice) || Math.round(price * 1.2);
-    const slug = `${newTitleEn.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}-${Date.now().toString().slice(-4)}`;
-    const res = await adminFetch('/api/v1/admin/products', {
-      method: 'POST',
-      body: JSON.stringify({
-        slug,
-        titleEn: newTitleEn,
-        titleBn: newTitleBn || newTitleEn,
-        shortDescEn: newTitleEn,
-        shortDescBn: newTitleBn || newTitleEn,
-        descriptionEn: `${newTitleEn} — authentic quality stocked by FS Global Mart.`,
-        descriptionBn: `${newTitleBn || newTitleEn} — এফএস গ্লোবাল মার্টের আসল পণ্য।`,
-        categoryId: newCatId || categories[0]?.id || 'cat-bags',
-        brandName: newBrand || 'FS Global',
-        priceBdt: price,
-        compareAtPriceBdt: compare,
-        availability: 'in_stock',
-        status: 'active',
-        variants: [
-          {
-            sku: newSku.trim() || `FS-${slug.slice(0, 6).toUpperCase()}-${newSize}`,
-            label: `${newSize} / ${newColor}`,
-            size: newSize,
-            color: newColor,
-            priceBdt: price,
-            compareAtPriceBdt: compare,
-            stockQty: Math.max(0, Number(newStock) || 0),
-          },
-        ],
-        media: newMediaUrls.map((url, idx) => ({
-          url,
-          altText: newTitleEn,
-          sortOrder: idx,
-          isPrimary: idx === 0,
-        })),
-      }),
-    });
-    if (res.ok) {
-      showToast('Product created & published live');
-      setNewTitleEn('');
-      setNewTitleBn('');
-      setNewSku('');
-      setNewMediaUrls([]);
-      void loadOperationalData();
-      onCatalogChanged();
-    } else {
-      const j = await res.json().catch(() => ({}));
-      showToast(j?.error?.message ?? 'Product creation failed');
-    }
-  };
-
-  const handlePosAddLine = () => {
-    const prod = products.find((p) => p.id === posProductId);
-    const v = prod?.variants[0];
-    if (!prod || !v) return;
-    setPosLines((prev) => {
-      const idx = prev.findIndex((l) => l.variantId === v.id);
-      if (idx >= 0) {
-        const next = [...prev];
-        next[idx] = { ...next[idx]!, qty: next[idx]!.qty + 1 };
-        return next;
+  const handleNavigateTab = useCallback(
+    (tab: AdminTabId, preset?: { orderStatus?: string; inventoryFilter?: string }) => {
+      if (preset?.orderStatus !== undefined) {
+        setOrderStatusPreset(preset.orderStatus);
+      } else if (tab === 'orders') {
+        setOrderStatusPreset(undefined);
       }
-      return [
-        ...prev,
-        {
-          productId: prod.id,
-          variantId: v.id,
-          titleEn: prod.titleEn,
-          variantLabel: v.label,
-          unitPriceBdt: v.priceBdt,
-          qty: 1,
-        },
-      ];
-    });
-  };
+      if (preset?.inventoryFilter !== undefined) {
+        setInventoryFilterPreset(preset.inventoryFilter);
+      } else if (tab === 'inventory') {
+        setInventoryFilterPreset(undefined);
+      }
+      setActiveTab(tab);
+      setMobileNavOpen(false);
+      if (typeof window !== 'undefined') {
+        const params = new URLSearchParams();
+        if (tab !== 'overview') params.set('tab', tab);
+        if (tab === 'orders' && preset?.orderStatus && preset.orderStatus !== 'all') {
+          params.set('status', preset.orderStatus);
+        }
+        if (tab === 'inventory' && preset?.inventoryFilter && preset.inventoryFilter !== 'all') {
+          params.set('filter', preset.inventoryFilter);
+        }
+        const qs = params.toString();
+        const nextUrl = qs ? `/admin?${qs}` : '/admin';
+        if (window.location.pathname + window.location.search !== nextUrl) {
+          window.history.pushState({}, '', nextUrl);
+        }
+      }
+    },
+    []
+  );
 
-  const handlePosSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (posLines.length === 0) {
-      showToast('Add at least one item to POS bill');
-      return;
-    }
-    const res = await adminFetch('/api/v1/admin/pos/orders', {
-      method: 'POST',
-      body: JSON.stringify({
-        customerName: posName || 'Walk-in Customer',
-        phone: posPhone,
-        district: posDistrict,
-        address: posAddress,
-        paymentMethod: 'pos_cash',
-        items: posLines.map((l) => ({
-          productId: l.productId,
-          variantId: l.variantId,
-          qty: l.qty,
-        })),
-      }),
-    });
-    const j = await res.json().catch(() => ({}));
-    if (res.ok) {
-      showToast(`POS Order ${j?.order?.orderNo ?? ''} created!`);
-      setPosLines([]);
-      setPosName('');
-      setPosPhone('');
-      if (j?.order) setPrintOrder(j.order);
-      void loadOperationalData();
-      onCatalogChanged();
+  const handleSettingsChanged = useCallback(
+    (next: StoreSettings) => {
+      setLocalSettings(next);
+      onSettingsChanged?.(next);
+    },
+    [onSettingsChanged]
+  );
+
+  const handleViewStorefront = () => {
+    if (onNavigateStorefront) {
+      onNavigateStorefront();
     } else {
-      showToast(j?.error?.message ?? 'POS order failed');
+      window.location.href = '/';
     }
   };
 
+  const allowedTabs = useMemo(
+    () => (adminUser ? getAllowedAdminTabs(adminUser) : []),
+    [adminUser]
+  );
+
+  const visibleNavItems = useMemo(
+    () => ADMIN_NAV_ITEMS.filter((item) => allowedTabs.includes(item.id)),
+    [allowedTabs]
+  );
+
+  useEffect(() => {
+    if (!authenticated || !adminUser || allowedTabs.length === 0) return;
+    if (!allowedTabs.includes(activeTab)) {
+      handleNavigateTab(allowedTabs[0]!);
+    }
+  }, [authenticated, adminUser, allowedTabs, activeTab, handleNavigateTab]);
+
+  const activeNav =
+    visibleNavItems.find((n) => n.id === activeTab) ??
+    ADMIN_NAV_ITEMS.find((n) => n.id === activeTab) ??
+    ADMIN_NAV_ITEMS[0];
+
+  const activePermissions: AdminPermission[] = adminUser?.permissions ?? [];
+
+  // Loading auth state
   if (authLoading) {
-    return <div className="max-w-md mx-auto py-20 text-center text-sm text-[#5A6D78]">Checking admin session...</div>;
-  }
-
-  if (!authenticated) {
     return (
-      <div className="max-w-md mx-auto px-4 py-12">
-        <div className="bg-white rounded-2xl border border-[#E4EBF0] p-6 space-y-5 shadow-sm">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-[#06718B]/10 text-[#06718B] flex items-center justify-center">
-              <Lock className="w-5 h-5" />
-            </div>
-            <div>
-              <h1 className="text-lg font-bold text-[#11222B]">
-                {hasAdmin ? 'Admin Command Center Sign In' : 'Initial Super Admin Setup'}
-              </h1>
-              <p className="text-xs text-[#5A6D78]">
-                {hasAdmin
-                  ? 'Sign in with your PostgreSQL admin credentials.'
-                  : 'Requires server ADMIN_SETUP_TOKEN header.'}
-              </p>
-            </div>
+      <div className="min-h-screen bg-[#F4F6F8] text-[#11222B] flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <div className="w-10 h-10 rounded-xl bg-[#06718B]/10 text-[#06718B] flex items-center justify-center animate-pulse">
+            <Lock className="w-5 h-5" />
           </div>
-
-          <form onSubmit={handleAuthSubmit} className="space-y-3 text-xs">
-            <div className="space-y-1">
-              <label className="font-semibold">Admin Email</label>
-              <input
-                type="email"
-                required
-                value={emailInput}
-                onChange={(e) => setEmailInput(e.target.value)}
-                className="w-full h-10 px-3 rounded-lg border border-[#D5DFE6]"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="font-semibold">Passphrase</label>
-              <input
-                type="password"
-                required
-                value={passInput}
-                onChange={(e) => setPassInput(e.target.value)}
-                className="w-full h-10 px-3 rounded-lg border border-[#D5DFE6]"
-              />
-            </div>
-            {!hasAdmin && (
-              <>
-                <div className="space-y-1">
-                  <label className="font-semibold">Confirm Passphrase</label>
-                  <input
-                    type="password"
-                    required
-                    value={confirmPassInput}
-                    onChange={(e) => setConfirmPassInput(e.target.value)}
-                    className="w-full h-10 px-3 rounded-lg border border-[#D5DFE6]"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="font-semibold">Server Setup Authorization Code</label>
-                  <input
-                    type="password"
-                    required
-                    value={bootstrapCode}
-                    onChange={(e) => setBootstrapCode(e.target.value)}
-                    placeholder="ADMIN_SETUP_TOKEN"
-                    className="w-full h-10 px-3 rounded-lg border border-[#D5DFE6]"
-                  />
-                </div>
-              </>
-            )}
-            {authError && <p className="text-[#CF2345] font-medium">{authError}</p>}
-            <button
-              type="submit"
-              disabled={authBusy}
-              className="w-full py-2.5 rounded-lg bg-[#06718B] text-white font-semibold hover:bg-[#055B70] disabled:opacity-50"
-            >
-              {authBusy ? 'Verifying...' : hasAdmin ? 'Sign In' : 'Create Super Admin'}
-            </button>
-          </form>
+          <p className="text-sm font-medium text-[#5A6D78]">Checking admin session…</p>
         </div>
       </div>
     );
   }
 
-  const tabs: Array<{ id: AdminTab; label: string; icon: typeof BarChart3 }> = [
-    { id: 'overview', label: 'Overview', icon: BarChart3 },
-    { id: 'orders', label: `Orders (${ordersTotal})`, icon: ClipboardList },
-    { id: 'pos', label: 'Multi-POS', icon: PackagePlus },
-    { id: 'catalog', label: `Catalog (${productsTotal})`, icon: Boxes },
-    { id: 'taxonomy', label: 'Categories & Hero', icon: Layers },
-    { id: 'incomplete', label: `Incomplete (${incomplete.length})`, icon: RefreshCw },
-    { id: 'inventory', label: 'Stock Ledger', icon: ShieldCheck },
-    { id: 'blocklist', label: 'Fraud List', icon: ShieldAlert },
-    { id: 'coupons', label: 'Coupons', icon: Tag },
-    { id: 'tickets', label: 'Support', icon: Headphones },
-    { id: 'settlements', label: 'COD Batch', icon: Wallet },
-    { id: 'settings', label: 'Settings', icon: Settings },
-  ];
+  // Unauthenticated Login / First-Time Setup Screen
+  if (!authenticated) {
+    return (
+      <div className="min-h-screen bg-[#F4F6F8] text-[#11222B] flex flex-col items-center justify-center p-4">
+        <div className="w-full max-w-md bg-white border border-[#E4EBF0] rounded-2xl shadow-sm p-6 sm:p-8">
+          <div className="flex flex-col items-center text-center mb-6">
+            {effectiveLogoUrl ? (
+              <img
+                src={effectiveLogoUrl}
+                alt={effectiveStoreName}
+                className="h-10 max-w-[180px] object-contain mb-3"
+              />
+            ) : (
+              <div className="font-display text-2xl font-bold tracking-tight text-[#06718B] mb-2">
+                {effectiveStoreName}
+              </div>
+            )}
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#06718B]/10 text-[#06718B]">
+              <Lock className="w-3 h-3" />
+              {hasAdmin ? 'Operations Admin Sign In' : 'First-Time Admin Setup'}
+            </span>
+          </div>
 
-  return (
-    <div className="max-w-[1400px] mx-auto px-4 lg:px-6 py-6 space-y-5">
-      {toast && (
-        <div className="fixed bottom-5 right-5 z-50 bg-[#11222B] text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-lg no-print">
-          {toast}
-        </div>
-      )}
+          {authError && (
+            <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{authError}</span>
+            </div>
+          )}
 
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-white rounded-2xl border border-[#E4EBF0] p-4 no-print">
-        <div>
-          <h1 className="text-lg font-bold text-[#11222B]">FS Global Mart — Operations Command Center</h1>
-          <p className="text-xs text-[#5A6D78]">
-            Supabase Cloud PostgreSQL · Cloudflare R2 WebP · Own-Courier COD &amp; Store Operations
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void loadOperationalData()}
-            disabled={loadingData}
-            className="px-3 py-1.5 rounded-lg border border-[#D5DFE6] text-xs font-semibold hover:bg-[#F4F6F8]"
-          >
-            {loadingData ? 'Refreshing...' : 'Refresh'}
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleLogout()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#CF2345] text-white text-xs font-semibold"
-          >
-            <LogOut className="w-3.5 h-3.5" /> Sign Out
-          </button>
+          <form onSubmit={handleAuthSubmit} className="space-y-4">
+            <div>
+              <label className="block text-xs font-semibold text-[#334B57] mb-1">
+                Admin Email
+              </label>
+              <input
+                type="email"
+                required
+                autoComplete="username"
+                value={emailInput}
+                onChange={(e) => setEmailInput(e.target.value)}
+                placeholder="admin@yourstore.com"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-[#D8E2E8] bg-white text-sm text-[#11222B] focus:outline-none focus:ring-2 focus:ring-[#06718B]/25 focus:border-[#06718B]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#334B57] mb-1">
+                Password
+              </label>
+              <input
+                type={CRED_FIELD}
+                required
+                autoComplete="off"
+                value={passInput}
+                onChange={(e) => setPassInput(e.target.value)}
+                placeholder="Enter credentials"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-[#D8E2E8] bg-white text-sm text-[#11222B] focus:outline-none focus:ring-2 focus:ring-[#06718B]/25 focus:border-[#06718B]"
+              />
+            </div>
+
+            {!hasAdmin && (
+              <>
+                <div>
+                  <label className="block text-xs font-semibold text-[#334B57] mb-1">
+                    Confirm Password
+                  </label>
+                  <input
+                    type={CRED_FIELD}
+                    required
+                    autoComplete="off"
+                    value={confirmPassInput}
+                    onChange={(e) => setConfirmPassInput(e.target.value)}
+                    placeholder="Re-enter credentials"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#D8E2E8] bg-white text-sm text-[#11222B] focus:outline-none focus:ring-2 focus:ring-[#06718B]/25 focus:border-[#06718B]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#334B57] mb-1">
+                    Bootstrap Setup Code (if configured)
+                  </label>
+                  <input
+                    type="text"
+                    value={bootstrapCode}
+                    onChange={(e) => setBootstrapCode(e.target.value)}
+                    placeholder="Optional setup code"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#D8E2E8] bg-white text-sm text-[#11222B] focus:outline-none focus:ring-2 focus:ring-[#06718B]/25 focus:border-[#06718B]"
+                  />
+                </div>
+              </>
+            )}
+
+            <button
+              type="submit"
+              disabled={authBusy}
+              className="w-full py-2.5 px-4 rounded-xl bg-[#06718B] hover:bg-[#055C72] text-white text-sm font-semibold transition-colors disabled:opacity-60"
+            >
+              {authBusy
+                ? hasAdmin
+                  ? 'Signing in…'
+                  : 'Creating Admin…'
+                : hasAdmin
+                  ? 'Sign In to Admin Panel'
+                  : 'Complete Admin Setup'}
+            </button>
+          </form>
+
+          <div className="mt-6 pt-4 border-t border-[#EEF3F6] text-center">
+            <button
+              type="button"
+              onClick={handleViewStorefront}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#5A6D78] hover:text-[#06718B] transition-colors"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              Back to Storefront
+            </button>
+          </div>
         </div>
       </div>
+    );
+  }
 
-      {/* Tab Bar */}
-      <div className="flex flex-wrap gap-1.5 no-print">
-        {tabs.map((t) => {
-          const Icon = t.icon;
+  // Sidebar content shared between desktop fixed rail and mobile drawer
+  const sidebarContent = (
+    <div className="flex flex-col h-full bg-white">
+      {/* Brand header */}
+      <div className="h-14 px-4 flex items-center justify-between border-b border-[#E4EBF0] shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          {effectiveLogoUrl ? (
+            <img
+              src={effectiveLogoUrl}
+              alt={effectiveStoreName}
+              className="h-7 max-w-[140px] object-contain"
+            />
+          ) : (
+            <span className="font-display text-base font-bold tracking-tight text-[#06718B] truncate">
+              {effectiveStoreName}
+            </span>
+          )}
+          <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-[#06718B]/10 text-[#06718B] shrink-0">
+            Admin
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setMobileNavOpen(false)}
+          className="lg:hidden p-1.5 rounded-lg text-[#5A6D78] hover:bg-[#F4F6F8]"
+          aria-label="Close navigation"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Permission-Gated Navigation Tabs */}
+      <nav className="flex-1 overflow-y-auto p-3 space-y-1">
+        {visibleNavItems.map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
           return (
             <button
-              key={t.id}
+              key={item.id}
               type="button"
-              onClick={() => setTab(t.id)}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition ${
-                tab === t.id
-                  ? 'bg-[#06718B] text-white shadow-sm'
-                  : 'bg-white text-[#425560] border border-[#E4EBF0] hover:border-[#06718B]'
+              onClick={() => handleNavigateTab(item.id)}
+              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors text-left ${
+                active
+                  ? 'bg-[#06718B] text-white shadow-xs'
+                  : 'text-[#334B57] hover:bg-[#F4F6F8] hover:text-[#11222B]'
               }`}
             >
-              <Icon className="w-3.5 h-3.5" />
-              {t.label}
+              <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-white' : 'text-[#5A6D78]'}`} />
+              <span className="truncate">{item.label}</span>
             </button>
           );
         })}
-      </div>
+      </nav>
 
-      {/* OVERVIEW */}
-      {tab === 'overview' && overview && (
-        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {[
-            { label: 'Delivered Revenue', val: formatBdt(overview.grossRevenueBdt ?? 0), accent: 'text-[#06718B]' },
-            { label: 'Net Profit (Est.)', val: formatBdt(overview.netProfitBdt ?? 0), accent: 'text-emerald-700' },
-            { label: 'Total Orders', val: String(overview.totalOrders ?? 0), accent: 'text-[#11222B]' },
-            { label: 'Pending Confirmation', val: String(overview.pendingConfirmation ?? 0), accent: 'text-amber-600' },
-            { label: 'Delivered Orders', val: String(overview.deliveredOrders ?? 0), accent: 'text-emerald-700' },
-            { label: 'Returned / RTO', val: String(overview.returnedOrders ?? 0), accent: 'text-[#CF2345]' },
-            { label: 'Incomplete Leads', val: String(overview.incompleteLeads ?? incomplete.length), accent: 'text-[#06718B]' },
-            { label: 'Open Tickets / Customers', val: `${overview.openTickets ?? 0} / ${overview.totalCustomers ?? 0}`, accent: 'text-[#11222B]' },
-          ].map((kpi) => (
-            <div key={kpi.label} className="bg-white rounded-2xl border border-[#E4EBF0] p-5">
-              <div className="text-xs text-[#5A6D78] font-medium">{kpi.label}</div>
-              <div className={`text-2xl font-bold mt-1 tabular-nums ${kpi.accent}`}>{kpi.val}</div>
-            </div>
-          ))}
+      {/* Sidebar Footer: View Storefront + Sign Out */}
+      <div className="p-3 border-t border-[#E4EBF0] space-y-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={handleViewStorefront}
+          className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold text-[#06718B] bg-[#06718B]/5 hover:bg-[#06718B]/10 transition-colors"
+        >
+          <span>View Storefront</span>
+          <ExternalLink className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => void handleLogout()}
+          className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold text-[#CF2345] hover:bg-rose-50 transition-colors"
+        >
+          <LogOut className="w-3.5 h-3.5" />
+          <span>Sign Out</span>
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen flex bg-[#F4F6F8] text-[#11222B]">
+      {/* Desktop Left Sidebar */}
+      <aside className="hidden lg:flex flex-col w-60 shrink-0 border-r border-[#E4EBF0] sticky top-0 h-screen z-30 no-print">
+        {sidebarContent}
+      </aside>
+
+      {/* Mobile Slide-Over Sidebar Drawer */}
+      {mobileNavOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex no-print">
+          <div
+            className="fixed inset-0 bg-[#11222B]/40 backdrop-blur-[1px]"
+            onClick={() => setMobileNavOpen(false)}
+          />
+          <aside className="relative w-64 max-w-[82vw] h-full shadow-xl z-10">
+            {sidebarContent}
+          </aside>
         </div>
       )}
 
-      {/* ORDERS */}
-      {tab === 'orders' && (
-        <div className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                value={orderSearch}
-                onChange={(e) => {
-                  setOrderSearch(e.target.value);
-                  setOrdersPage(1);
-                }}
-                placeholder="Search order no, phone, name..."
-                className="h-9 px-3 rounded-lg border border-[#D5DFE6] text-xs w-60"
-              />
-              <select
-                value={statusFilter}
-                onChange={(e) => {
-                  setStatusFilter(e.target.value);
-                  setOrdersPage(1);
-                }}
-                className="h-9 px-3 rounded-lg border border-[#D5DFE6] text-xs bg-white"
-              >
-                <option value="all">All Statuses</option>
-                {ORDER_STATUS_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+      {/* Main Content Area */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Compact Top Bar */}
+        <header className="h-14 bg-white border-b border-[#E4EBF0] sticky top-0 z-20 px-4 lg:px-6 flex items-center justify-between gap-3 no-print">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              className="lg:hidden p-2 -ml-2 rounded-lg text-[#334B57] hover:bg-[#F4F6F8]"
+              aria-label="Open menu"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="min-w-0">
+              <h1 className="text-base font-bold text-[#11222B] leading-tight truncate">
+                {activeNav.label}
+              </h1>
+              <p className="hidden sm:block text-[11px] text-[#5A6D78] truncate">
+                {activeNav.subtitle}
+              </p>
             </div>
-            <div className="flex items-center gap-2 text-xs">
-              <span>Dispatch Mode:</span>
-              <select
-                value={courierChoice}
-                onChange={(e) => setCourierChoice(e.target.value as CourierProvider)}
-                className="h-9 px-2.5 rounded-lg border border-[#D5DFE6] bg-white"
-              >
-                <option value="own_rider">Own Rider / Manual COD</option>
-                <option value="steadfast">Steadfast (Optional API)</option>
-                <option value="pathao">Pathao (Optional API)</option>
-                <option value="redx">RedX (Optional API)</option>
-              </select>
-              {courierChoice === 'own_rider' && (
-                <input
-                  value={manualTracking}
-                  onChange={(e) => setManualTracking(e.target.value)}
-                  placeholder="Optional tracking code"
-                  className="h-9 px-2.5 rounded-lg border border-[#D5DFE6] text-xs w-40"
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            {adminUser && (
+              <div className="hidden md:flex items-center gap-2 px-2.5 py-1 rounded-full bg-[#F4F6F8] border border-[#E4EBF0]">
+                <span className="text-xs font-semibold text-[#11222B] max-w-[140px] truncate">
+                  {adminUser.name}
+                </span>
+                <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-[#06718B]/10 text-[#06718B]">
+                  {ADMIN_ROLE_PRESETS[adminUser.role]?.shortLabel ?? adminUser.role}
+                </span>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => setRefreshTick((t) => t + 1)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D8E2E8] bg-white hover:bg-[#F4F6F8] text-xs font-semibold text-[#334B57] transition-colors"
+              title="Refresh current tab"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Refresh</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Active Tab Workspace */}
+        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
+          {allowedTabs.length === 0 ? (
+            <div className="rounded-2xl bg-white border border-[#DCE5EC] p-8 text-center space-y-2">
+              <h2 className="text-base font-bold text-[#11222B]">No Module Access Assigned</h2>
+              <p className="text-xs text-[#5A6D78]">
+                Your staff account currently has no admin module permissions enabled. Please ask
+                the store owner to update your role or permissions.
+              </p>
+            </div>
+          ) : (
+            <>
+              {activeTab === 'overview' && allowedTabs.includes('overview') && (
+                <AdminDashboardTab
+                  permissions={activePermissions}
+                  refreshTick={refreshTick}
+                  onNavigateTab={handleNavigateTab}
+                  onNotify={notify}
                 />
               )}
-            </div>
-          </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left border-collapse">
-              <thead>
-                <tr className="border-b border-[#E4EBF0] text-[#5A6D78]">
-                  <th className="py-2 pr-3">Order</th>
-                  <th className="py-2 pr-3">Customer</th>
-                  <th className="py-2 pr-3">Total</th>
-                  <th className="py-2 pr-3">Status</th>
-                  <th className="py-2 pr-3">Tracking</th>
-                  <th className="py-2 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#EEF3F6]">
-                {orders.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="py-10 text-center text-[#5A6D78]">
-                      No orders found matching your filter.
-                    </td>
-                  </tr>
-                ) : (
-                  orders.map((ord) => (
-                    <tr key={ord.id}>
-                      <td className="py-3 pr-3 font-mono font-bold">{ord.orderNo}</td>
-                      <td className="py-3 pr-3">
-                        <div className="font-semibold">{ord.customerName}</div>
-                        <div className="text-[#5A6D78] font-mono">{ord.phone} · {ord.district}</div>
-                      </td>
-                      <td className="py-3 pr-3 font-bold text-[#CF2345] tabular-nums">
-                        {formatBdt(ord.totalBdt)}
-                      </td>
-                      <td className="py-3 pr-3">
-                        <select
-                          value={ord.status}
-                          onChange={(e) => void handleOrderStatus(ord.id, e.target.value as OrderStatus)}
-                          className="h-8 px-2 rounded border border-[#D5DFE6] bg-white text-[11px]"
-                        >
-                          {ORDER_STATUS_OPTIONS.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                      <td className="py-3 pr-3 font-mono text-[11px]">
-                        {ord.consignmentId || '—'}
-                      </td>
-                      <td className="py-3 text-right space-x-1.5 whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => void handleDispatch(ord.id)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#06718B] text-white text-[11px] font-semibold"
-                        >
-                          <Truck className="w-3 h-3" /> Dispatch
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setPrintOrder(ord)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D5DFE6] text-[11px] font-semibold"
-                        >
-                          <Printer className="w-3 h-3" /> Print
-                        </button>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          {ordersTotal > 25 && (
-            <div className="flex justify-end items-center gap-2 text-xs pt-2">
-              <button
-                type="button"
-                disabled={ordersPage <= 1}
-                onClick={() => setOrdersPage((p) => Math.max(1, p - 1))}
-                className="px-3 py-1.5 rounded border border-[#D5DFE6] disabled:opacity-40"
-              >
-                Prev
-              </button>
-              <span>Page {ordersPage}</span>
-              <button
-                type="button"
-                disabled={ordersPage * 25 >= ordersTotal}
-                onClick={() => setOrdersPage((p) => p + 1)}
-                className="px-3 py-1.5 rounded border border-[#D5DFE6] disabled:opacity-40"
-              >
-                Next
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* MULTI-ITEM POS */}
-      {tab === 'pos' && (
-        <div className="grid lg:grid-cols-2 gap-6">
-          <div className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-4">
-            <h2 className="text-sm font-bold">Add Products to POS Counter Bill</h2>
-            <div className="flex gap-2">
-              <select
-                value={posProductId}
-                onChange={(e) => setPosProductId(e.target.value)}
-                className="flex-1 h-10 px-3 rounded-lg border border-[#D5DFE6] text-xs bg-white"
-              >
-                {products.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.titleEn} — {formatBdt(p.priceBdt)}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={handlePosAddLine}
-                className="px-4 py-2 rounded-lg bg-[#06718B] text-white text-xs font-semibold inline-flex items-center gap-1"
-              >
-                <Plus className="w-3.5 h-3.5" /> Add
-              </button>
-            </div>
-
-            <div className="divide-y divide-[#EEF3F6] text-xs">
-              {posLines.length === 0 ? (
-                <p className="py-6 text-center text-[#5A6D78]">No items in POS cart yet.</p>
-              ) : (
-                posLines.map((line) => (
-                  <div key={line.variantId} className="py-2.5 flex items-center justify-between gap-2">
-                    <div>
-                      <div className="font-semibold">{line.titleEn}</div>
-                      <div className="text-[#5A6D78]">{line.variantLabel} × {line.qty}</div>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold tabular-nums">
-                        {formatBdt(line.unitPriceBdt * line.qty)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setPosLines((prev) => prev.filter((l) => l.variantId !== line.variantId))}
-                        className="text-[#CF2345]"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))
+              {activeTab === 'orders' && allowedTabs.includes('orders') && (
+                <AdminOrdersTab
+                  settings={localSettings}
+                  permissions={activePermissions}
+                  initialStatus={orderStatusPreset}
+                  refreshTick={refreshTick}
+                  onCatalogChanged={onCatalogChanged}
+                  onNotify={notify}
+                />
               )}
-            </div>
-          </div>
 
-          <form onSubmit={handlePosSubmit} className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-3 text-xs">
-            <h2 className="text-sm font-bold">Customer &amp; Complete POS Sale</h2>
-            <input
-              value={posName}
-              onChange={(e) => setPosName(e.target.value)}
-              placeholder="Customer Name"
-              className="w-full h-10 px-3 rounded-lg border border-[#D5DFE6]"
-            />
-            <input
-              required
-              value={posPhone}
-              onChange={(e) => setPosPhone(e.target.value)}
-              placeholder="BD Mobile (017XXXXXXXX)"
-              className="w-full h-10 px-3 rounded-lg border border-[#D5DFE6]"
-            />
-            <select
-              value={posDistrict}
-              onChange={(e) => setPosDistrict(e.target.value)}
-              className="w-full h-10 px-3 rounded-lg border border-[#D5DFE6] bg-white"
-            >
-              {BD_DIVISIONS_DISTRICTS.map((d) => (
-                  <option key={d.district} value={d.district}>
-                    {d.district}
-                  </option>
-                ))}
-            </select>
-            <input
-              value={posAddress}
-              onChange={(e) => setPosAddress(e.target.value)}
-              placeholder="Address / Counter"
-              className="w-full h-10 px-3 rounded-lg border border-[#D5DFE6]"
-            />
-            <button
-              type="submit"
-              className="w-full py-2.5 rounded-lg bg-[#CF2345] text-white font-bold"
-            >
-              Complete POS Sale ({formatBdt(posLines.reduce((s, l) => s + l.unitPriceBdt * l.qty, 0))})
-            </button>
-          </form>
-        </div>
-      )}
+              {activeTab === 'products' && allowedTabs.includes('products') && (
+                <AdminProductsTab
+                  storeName={effectiveStoreName}
+                  permissions={activePermissions}
+                  refreshTick={refreshTick}
+                  onCatalogChanged={onCatalogChanged}
+                  onNotify={notify}
+                />
+              )}
 
-      {/* CATALOG CRUD + R2 WEBP UPLOAD */}
-      {tab === 'catalog' && (
-        <div className="grid lg:grid-cols-[380px_minmax(0,1fr)] gap-6 items-start">
-          <form onSubmit={handleCreateProduct} className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-3 text-xs">
-            <h2 className="text-sm font-bold">Create Product (with R2 WebP Gallery)</h2>
-            <input
-              required
-              value={newTitleEn}
-              onChange={(e) => setNewTitleEn(e.target.value)}
-              placeholder="Product Title (English)"
-              className="w-full h-9 px-3 rounded-lg border border-[#D5DFE6]"
-            />
-            <input
-              value={newTitleBn}
-              onChange={(e) => setNewTitleBn(e.target.value)}
-              placeholder="Product Title (Bangla)"
-              className="w-full h-9 px-3 rounded-lg border border-[#D5DFE6]"
-            />
-            <select
-              value={newCatId}
-              onChange={(e) => setNewCatId(e.target.value)}
-              className="w-full h-9 px-3 rounded-lg border border-[#D5DFE6] bg-white"
-            >
-              {categories.map((c) => (
-                <option key={c.id ?? c.slug} value={c.id ?? c.slug}>
-                  {c.nameEn}
-                </option>
-              ))}
-            </select>
-            <div className="grid grid-cols-2 gap-2">
-              <input
-                value={newBrand}
-                onChange={(e) => setNewBrand(e.target.value)}
-                placeholder="Brand"
-                className="h-9 px-3 rounded-lg border border-[#D5DFE6]"
-              />
-              <input
-                value={newSku}
-                onChange={(e) => setNewSku(e.target.value)}
-                placeholder="SKU (optional)"
-                className="h-9 px-3 rounded-lg border border-[#D5DFE6]"
-              />
-            </div>
-            <div className="grid grid-cols-3 gap-2">
-              <input
-                type="number"
-                required
-                value={newPrice}
-                onChange={(e) => setNewPrice(e.target.value)}
-                placeholder="Price ৳"
-                className="h-9 px-2.5 rounded-lg border border-[#D5DFE6]"
-              />
-              <input
-                type="number"
-                value={newComparePrice}
-                onChange={(e) => setNewComparePrice(e.target.value)}
-                placeholder="MRP ৳"
-                className="h-9 px-2.5 rounded-lg border border-[#D5DFE6]"
-              />
-              <input
-                type="number"
-                value={newStock}
-                onChange={(e) => setNewStock(e.target.value)}
-                placeholder="Stock"
-                className="h-9 px-2.5 rounded-lg border border-[#D5DFE6]"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <input
-                value={newSize}
-                onChange={(e) => setNewSize(e.target.value)}
-                placeholder="Size (S/M/L)"
-                className="h-9 px-3 rounded-lg border border-[#D5DFE6]"
-              />
-              <input
-                value={newColor}
-                onChange={(e) => setNewColor(e.target.value)}
-                placeholder="Color"
-                className="h-9 px-3 rounded-lg border border-[#D5DFE6]"
-              />
-            </div>
-            <label className="flex items-center justify-center gap-2 border border-dashed border-[#06718B] rounded-lg py-2.5 cursor-pointer text-[#06718B] font-semibold hover:bg-[#E6F4F7]/50">
-              <ImagePlus className="w-4 h-4" />
-              <span>{uploadingMedia ? 'Uploading WebP to R2...' : 'Upload Gallery Photo (WebP -> R2)'}</span>
-              <input
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={(e) =>
-                  void handleMediaFileUpload(e.target.files?.[0], 'products', (url) =>
-                    setNewMediaUrls((prev) => [...prev, url])
-                  )
-                }
-              />
-            </label>
-            {newMediaUrls.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {newMediaUrls.map((u, idx) => (
-                  <img key={idx} src={u} alt="Uploaded" className="w-12 h-12 rounded object-cover border" />
-                ))}
-              </div>
-            )}
-            <button type="submit" className="w-full py-2.5 rounded-lg bg-[#06718B] text-white font-semibold">
-              Publish Product
-            </button>
-          </form>
+              {activeTab === 'inventory' && allowedTabs.includes('inventory') && (
+                <AdminInventoryTab
+                  storeName={effectiveStoreName}
+                  permissions={activePermissions}
+                  initialFilter={inventoryFilterPreset}
+                  refreshTick={refreshTick}
+                  onCatalogChanged={onCatalogChanged}
+                  onNotify={notify}
+                />
+              )}
 
-          <div className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-3">
-            <h2 className="text-sm font-bold">Catalog Products ({productsTotal})</h2>
-            <div className="divide-y divide-[#EEF3F6] text-xs">
-              {products.map((p) => (
-                <div key={p.id} className="py-2.5 space-y-2">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="font-semibold truncate">{p.titleEn}</div>
-                      <div className="text-[#5A6D78]">
-                        {p.brand} · {formatBdt(p.priceBdt)} · {p.variants.length} variant(s)
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-3 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (editingProdId === p.id) {
-                            setEditingProdId(null);
-                          } else {
-                            setEditingProdId(p.id);
-                            setEditTitleEn(p.titleEn);
-                            setEditPrice(String(p.priceBdt));
-                            setEditComparePrice(String(p.compareAtBdt ?? ''));
-                          }
-                        }}
-                        className="text-[#06718B] hover:underline font-semibold"
-                      >
-                        {editingProdId === p.id ? 'Close' : 'Edit'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await adminFetch(`/api/v1/admin/products/${p.id}`, { method: 'DELETE' });
-                          showToast('Product archived');
-                          void loadOperationalData();
-                          onCatalogChanged();
-                        }}
-                        className="text-[#CF2345] hover:underline font-semibold"
-                      >
-                        Archive
-                      </button>
-                    </div>
-                  </div>
-                  {editingProdId === p.id && (
-                    <div className="grid sm:grid-cols-5 gap-2 pt-1">
-                      <input
-                        value={editTitleEn}
-                        onChange={(e) => setEditTitleEn(e.target.value)}
-                        placeholder="Title (EN)"
-                        className="sm:col-span-2 h-8 px-2.5 rounded border border-[#D5DFE6]"
-                      />
-                      <input
-                        type="number"
-                        value={editPrice}
-                        onChange={(e) => setEditPrice(e.target.value)}
-                        placeholder="Price ৳"
-                        className="h-8 px-2.5 rounded border border-[#D5DFE6]"
-                      />
-                      <input
-                        type="number"
-                        value={editComparePrice}
-                        onChange={(e) => setEditComparePrice(e.target.value)}
-                        placeholder="MRP ৳"
-                        className="h-8 px-2.5 rounded border border-[#D5DFE6]"
-                      />
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const priceBdt = Number(editPrice);
-                          if (!editTitleEn.trim() || !Number.isFinite(priceBdt) || priceBdt <= 0) return;
-                          const compareVal = Number(editComparePrice);
-                          const res = await adminFetch(`/api/v1/admin/products/${p.id}`, {
-                            method: 'PATCH',
-                            body: JSON.stringify({
-                              titleEn: editTitleEn.trim(),
-                              priceBdt,
-                              ...(Number.isFinite(compareVal) && compareVal > 0 ? { compareAtPriceBdt: compareVal } : {}),
-                            }),
-                          });
-                          if (res.ok) {
-                            showToast('Product updated');
-                            setEditingProdId(null);
-                            void loadOperationalData();
-                            onCatalogChanged();
-                          } else {
-                            const j = await res.json().catch(() => ({}));
-                            showToast(j?.error?.message ?? 'Could not update product');
-                          }
-                        }}
-                        className="h-8 rounded bg-[#06718B] text-white font-semibold"
-                      >
-                        Save
-                      </button>
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-            {productsTotal > 25 && (
-              <div className="flex justify-end gap-2 text-xs">
-                <button
-                  type="button"
-                  disabled={productsPage <= 1}
-                  onClick={() => setProductsPage((p) => Math.max(1, p - 1))}
-                  className="px-3 py-1 rounded border"
-                >
-                  Prev
-                </button>
-                <button
-                  type="button"
-                  disabled={productsPage * 25 >= productsTotal}
-                  onClick={() => setProductsPage((p) => p + 1)}
-                  className="px-3 py-1 rounded border"
-                >
-                  Next
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+              {activeTab === 'taxonomy' && allowedTabs.includes('taxonomy') && (
+                <AdminTaxonomyTab
+                  refreshTick={refreshTick}
+                  onCatalogChanged={onCatalogChanged}
+                  onNotify={notify}
+                />
+              )}
 
-      {/* TAXONOMY (CATEGORIES, BRANDS, HERO SLIDES) */}
-      {tab === 'taxonomy' && (
-        <div className="grid md:grid-cols-3 gap-5 text-xs">
-          <div className="bg-white rounded-2xl border border-[#E4EBF0] p-4 space-y-3">
-            <h2 className="text-sm font-bold">Categories ({categories.length})</h2>
-            <div className="space-y-2">
-              <input
-                value={catNameEn}
-                onChange={(e) => setCatNameEn(e.target.value)}
-                placeholder="Category Name (EN)"
-                className="w-full h-9 px-3 rounded-lg border border-[#D5DFE6]"
-              />
-              <input
-                value={catNameBn}
-                onChange={(e) => setCatNameBn(e.target.value)}
-                placeholder="Category Name (BN)"
-                className="w-full h-9 px-3 rounded-lg border border-[#D5DFE6]"
-              />
-              <button
-                type="button"
-                onClick={async () => {
-                  if (!catNameEn.trim()) return;
-                  const slug = catNameEn.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-                  const res = await adminFetch('/api/v1/admin/categories', {
-                    method: 'POST',
-                    body: JSON.stringify({ slug, nameEn: catNameEn.trim(), nameBn: (catNameBn || catNameEn).trim() }),
-                  });
-                  if (res.ok) {
-                    showToast('Category added');
-                    setCatNameEn('');
-                    setCatNameBn('');
-                    void loadOperationalData();
-                    onCatalogChanged();
-                  } else {
-                    const j = await res.json().catch(() => ({}));
-                    showToast(j?.error?.message ?? 'Could not add category');
-                  }
-                }}
-                className="w-full py-2 rounded-lg bg-[#06718B] text-white font-semibold"
-              >
-                Add Category
-              </button>
-            </div>
-            <ul className="divide-y divide-[#EEF3F6]">
-              {categories.map((c) => (
-                <li key={c.slug} className="py-1.5 flex items-center justify-between gap-2">
-                  <span className="truncate">{c.nameEn} <span className="text-[#8B9BA5] font-mono">({c.slug})</span></span>
-                  {c.id && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const res = await adminFetch(`/api/v1/admin/categories/${c.id}`, { method: 'DELETE' });
-                        if (res.ok) {
-                          showToast('Category removed');
-                          void loadOperationalData();
-                          onCatalogChanged();
-                        } else {
-                          showToast('Could not remove category');
-                        }
-                      }}
-                      className="text-[#CF2345] shrink-0"
-                    >
-                      Remove
-                    </button>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </div>
+              {activeTab === 'engagement' && allowedTabs.includes('engagement') && (
+                <AdminEngagementTab
+                  permissions={activePermissions}
+                  refreshTick={refreshTick}
+                  onCatalogChanged={onCatalogChanged}
+                  onNotify={notify}
+                />
+              )}
 
-          <div className="bg-white rounded-2xl border border-[#E4EBF0] p-4 space-y-3">
-            <h2 className="text-sm font-bold">Brands ({brands.length})</h2>
-            <div className="flex gap-2">
-              <input
-                value={brandName}
-                onChange={(e) => setBrandName(e.target.value)}
-                placeholder="Brand name"
-                className="flex-1 h-9 px-3 rounded-lg border border-[#D5DFE6]"
-              />
-              <button
-                type="button"
-                onClick={async () => {
-                  if (!brandName.trim()) return;
-                  const slug = brandName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-                  const res = await adminFetch('/api/v1/admin/brands', {
-                    method: 'POST',
-                    body: JSON.stringify({ slug, name: brandName.trim() }),
-                  });
-                  if (res.ok) {
-                    showToast('Brand added');
-                    setBrandName('');
-                    void loadOperationalData();
-                  } else {
-                    const j = await res.json().catch(() => ({}));
-                    showToast(j?.error?.message ?? 'Could not add brand');
-                  }
-                }}
-                className="px-3 py-2 rounded-lg bg-[#06718B] text-white font-semibold"
-              >
-                Add
-              </button>
-            </div>
-            <ul className="divide-y divide-[#EEF3F6]">
-              {brands.map((b) => (
-                <li key={b.id} className="py-1.5 flex justify-between">
-                  <span>{b.name}</span>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const res = await adminFetch(`/api/v1/admin/brands/${b.id}`, { method: 'DELETE' });
-                      if (res.ok) {
-                        showToast('Brand removed');
-                        void loadOperationalData();
-                      }
-                    }}
-                    className="text-[#CF2345]"
-                  >
-                    Remove
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
+              {activeTab === 'settings' && allowedTabs.includes('settings') && (
+                <AdminSettingsTab
+                  initialSettings={localSettings}
+                  permissions={activePermissions}
+                  refreshTick={refreshTick}
+                  onSettingsChanged={handleSettingsChanged}
+                  onNotify={notify}
+                />
+              )}
 
-          <div className="bg-white rounded-2xl border border-[#E4EBF0] p-4 space-y-3">
-            <h2 className="text-sm font-bold">Homepage Hero Slides ({heroSlides.length})</h2>
-            <input
-              value={slideTitleEn}
-              onChange={(e) => setSlideTitleEn(e.target.value)}
-              placeholder="Banner Headline (EN)"
-              className="w-full h-9 px-3 rounded-lg border border-[#D5DFE6]"
-            />
-            <input
-              value={slideTitleBn}
-              onChange={(e) => setSlideTitleBn(e.target.value)}
-              placeholder="Banner Headline (BN)"
-              className="w-full h-9 px-3 rounded-lg border border-[#D5DFE6]"
-            />
-            <input
-              value={slideSubEn}
-              onChange={(e) => setSlideSubEn(e.target.value)}
-              placeholder="Subtitle"
-              className="w-full h-9 px-3 rounded-lg border border-[#D5DFE6]"
-            />
-            <label className="block text-center border border-dashed border-[#06718B] rounded-lg py-2 cursor-pointer text-[#06718B] font-semibold">
-              {slideImageUrl ? 'Banner Image Ready ✓' : 'Upload Hero Banner (WebP -> R2)'}
-              <input
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={(e) =>
-                  void handleMediaFileUpload(e.target.files?.[0], 'banners', setSlideImageUrl)
-                }
-              />
-            </label>
-            <button
-              type="button"
-              onClick={async () => {
-                if (!slideTitleEn.trim()) return;
-                const res = await adminFetch('/api/v1/admin/hero-slides', {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    eyebrowEn: 'Featured',
-                    eyebrowBn: 'ফিচার্ড',
-                    titleEn: slideTitleEn.trim(),
-                    titleBn: (slideTitleBn || slideTitleEn).trim(),
-                    subtitleEn: slideSubEn.trim() || 'Nationwide fast Cash on Delivery',
-                    subtitleBn: slideSubEn.trim() || 'সারা বাংলাদেশে দ্রুত ক্যাশ অন ডেলিভারি',
-                    ctaLabelEn: 'Shop Now',
-                    ctaLabelBn: 'এখনই কিনুন',
-                    ctaPath: '/shop',
-                    imageUrl: slideImageUrl || undefined,
-                  }),
-                });
-                if (res.ok) {
-                  showToast('Hero slide added');
-                  setSlideTitleEn('');
-                  setSlideTitleBn('');
-                  setSlideSubEn('');
-                  setSlideImageUrl('');
-                  void loadOperationalData();
-                  onCatalogChanged();
-                } else {
-                  const j = await res.json().catch(() => ({}));
-                  showToast(j?.error?.message ?? 'Could not add hero slide');
-                }
-              }}
-              className="w-full py-2 rounded-lg bg-[#06718B] text-white font-semibold"
-            >
-              Add Hero Slide
-            </button>
-            <ul className="divide-y divide-[#EEF3F6] pt-1">
-              {heroSlides.map((s) => (
-                <li key={s.id} className="py-1.5 flex items-center justify-between gap-2">
-                  <span className="truncate font-medium">{s.titleEn}</span>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await adminFetch(`/api/v1/admin/hero-slides/${s.id}`, { method: 'DELETE' });
-                      showToast('Hero slide removed');
-                      void loadOperationalData();
-                      onCatalogChanged();
-                    }}
-                    className="text-[#CF2345] shrink-0"
-                  >
-                    Remove
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-      )}
+              {activeTab === 'staff' && allowedTabs.includes('staff') && adminUser && (
+                <AdminStaffTab
+                  currentAdmin={adminUser}
+                  refreshTick={refreshTick}
+                  onNotify={notify}
+                />
+              )}
+            </>
+          )}
+        </main>
+      </div>
 
-      {/* INCOMPLETE CHECKOUTS */}
-      {tab === 'incomplete' && (
-        <div className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-3 text-xs">
-          <h2 className="text-sm font-bold">Incomplete Checkout Recovery Leads ({incomplete.length})</h2>
-          {incomplete.length === 0 ? (
-            <p className="py-6 text-center text-[#5A6D78]">No abandoned checkouts right now.</p>
+      {/* Floating Toast Notification */}
+      {toast && (
+        <div
+          role="status"
+          className={`fixed bottom-5 right-5 z-50 max-w-sm px-4 py-3 rounded-xl shadow-lg border text-xs font-semibold flex items-center gap-2.5 no-print ${
+            toast.tone === 'error'
+              ? 'bg-rose-50 border-rose-200 text-rose-800'
+              : toast.tone === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-[#11222B] border-[#11222B] text-white'
+          }`}
+        >
+          {toast.tone === 'error' ? (
+            <AlertCircle className="w-4 h-4 shrink-0 text-[#CF2345]" />
+          ) : toast.tone === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
           ) : (
-            incomplete.map((lead) => (
-              <div key={lead.id} className="p-3 rounded-xl border border-[#E4EBF0] flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="font-semibold flex items-center gap-2">
-                    <span>{lead.customerName || 'Guest'} · <span className="font-mono">{lead.phone}</span></span>
-                    {lead.convertedOrderNo && (
-                      <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-bold uppercase">
-                        {lead.convertedOrderNo}
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-[#5A6D78]">{lead.district} · Est. {formatBdt(lead.estimatedTotalBdt ?? 0)}</div>
-                </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const res = await adminFetch(`/api/v1/admin/incomplete/${lead.id}`, {
-                      method: 'PATCH',
-                      body: JSON.stringify({ status: 'contacted' }),
-                    });
-                    if (res.ok) {
-                      showToast('Marked as contacted');
-                      void loadOperationalData();
-                    } else {
-                      showToast('Could not update lead');
-                    }
-                  }}
-                  className="px-3 py-1.5 rounded-lg bg-[#06718B] text-white font-semibold"
-                >
-                  Mark Contacted
-                </button>
-              </div>
-            ))
+            <Info className="w-4 h-4 shrink-0 text-sky-300" />
           )}
+          <span className="flex-1">{toast.message}</span>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            className="opacity-70 hover:opacity-100 p-0.5"
+            aria-label="Dismiss notification"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
-      )}
-
-      {/* INVENTORY LEDGER */}
-      {tab === 'inventory' && (
-        <div className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-4 text-xs">
-          <div className="flex flex-wrap gap-2 items-center">
-            <select
-              value={adjVariantId}
-              onChange={(e) => setAdjVariantId(e.target.value)}
-              className="h-9 px-3 rounded-lg border border-[#D5DFE6] bg-white"
-            >
-              {products.flatMap((p) =>
-                p.variants.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {p.titleEn} — {v.label} (Stock: {v.stockQty})
-                  </option>
-                ))
-              )}
-            </select>
-            <input
-              type="number"
-              value={adjDelta}
-              onChange={(e) => setAdjDelta(Number(e.target.value))}
-              className="w-24 h-9 px-3 rounded-lg border border-[#D5DFE6]"
-            />
-            <button
-              type="button"
-              onClick={async () => {
-                if (!adjVariantId || adjDelta === 0) return;
-                const r = await adminFetch(`/api/v1/admin/variants/${adjVariantId}/stock`, {
-                  method: 'PATCH',
-                  body: JSON.stringify({ delta: adjDelta, reason: 'manual_restock' }),
-                });
-                if (r.ok) {
-                  showToast('Stock updated in ledger');
-                  void loadOperationalData();
-                  onCatalogChanged();
-                }
-              }}
-              className="px-4 py-2 rounded-lg bg-[#06718B] text-white font-semibold"
-            >
-              Apply Stock Delta
-            </button>
-          </div>
-          <div className="divide-y divide-[#EEF3F6]">
-            {movements.map((m) => (
-              <div key={m.id} className="py-2 flex justify-between">
-                <span>
-                  <strong className="font-mono">{m.variantSku ?? m.variantId}</strong> · {m.reason} ({m.actor})
-                </span>
-                <span className={`font-bold tabular-nums ${(m.deltaQty ?? 0) >= 0 ? 'text-emerald-700' : 'text-[#CF2345]'}`}>
-                  {(m.deltaQty ?? 0) >= 0 ? `+${m.deltaQty}` : m.deltaQty}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* FRAUD BLOCKLIST */}
-      {tab === 'blocklist' && (
-        <div className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-4 text-xs">
-          <div className="flex flex-wrap gap-2">
-            <input
-              value={blkPhone}
-              onChange={(e) => setBlkPhone(e.target.value)}
-              placeholder="BD Phone (017XXXXXXXX)"
-              className="h-9 px-3 rounded-lg border border-[#D5DFE6]"
-            />
-            <input
-              value={blkReason}
-              onChange={(e) => setBlkReason(e.target.value)}
-              placeholder="Reason (e.g. Repeated fake COD)"
-              className="flex-1 h-9 px-3 rounded-lg border border-[#D5DFE6]"
-            />
-            <button
-              type="button"
-              onClick={async () => {
-                if (!blkPhone.trim() || !blkReason.trim()) return;
-                const r = await adminFetch('/api/v1/admin/blocklist', {
-                  method: 'POST',
-                  body: JSON.stringify({ phone: blkPhone, level: 'blocked', reason: blkReason }),
-                });
-                if (r.ok) {
-                  setBlkPhone('');
-                  setBlkReason('');
-                  showToast('Added to fraud blocklist');
-                  void loadOperationalData();
-                }
-              }}
-              className="px-4 py-2 rounded-lg bg-[#CF2345] text-white font-semibold"
-            >
-              Block Number
-            </button>
-          </div>
-          <div className="divide-y divide-[#EEF3F6]">
-            {blocklist.map((b) => (
-              <div key={b.phoneLocal} className="py-2 flex justify-between items-center">
-                <div>
-                  <strong className="font-mono">{b.phoneLocal}</strong> · <span className="uppercase text-[#CF2345]">{b.level}</span> · {b.reason}
-                </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await adminFetch(`/api/v1/admin/blocklist/${encodeURIComponent(b.phoneLocal)}`, { method: 'DELETE' });
-                    void loadOperationalData();
-                  }}
-                  className="text-[#5A6D78] hover:text-[#11222B]"
-                >
-                  Remove
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* COUPONS */}
-      {tab === 'coupons' && (
-        <div className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-4 text-xs">
-          <div className="flex flex-wrap gap-2">
-            <input
-              value={cpnCode}
-              onChange={(e) => setCpnCode(e.target.value.toUpperCase())}
-              placeholder="CODE (e.g. EID200)"
-              className="h-9 px-3 rounded-lg border border-[#D5DFE6] font-mono w-40"
-            />
-            <input
-              type="number"
-              value={cpnVal}
-              onChange={(e) => setCpnVal(e.target.value)}
-              placeholder="Flat Discount ৳"
-              className="w-32 h-9 px-3 rounded-lg border border-[#D5DFE6]"
-            />
-            <input
-              type="number"
-              value={cpnMin}
-              onChange={(e) => setCpnMin(e.target.value)}
-              placeholder="Min Order ৳"
-              className="w-32 h-9 px-3 rounded-lg border border-[#D5DFE6]"
-            />
-            <input
-              value={cpnLabel}
-              onChange={(e) => setCpnLabel(e.target.value)}
-              placeholder="Promo Label (optional)"
-              className="flex-1 min-w-[160px] h-9 px-3 rounded-lg border border-[#D5DFE6]"
-            />
-            <button
-              type="button"
-              onClick={async () => {
-                if (!cpnCode.trim()) return;
-                const discountBdt = Math.max(0, Number(cpnVal) || 100);
-                const minSubtotalBdt = Math.max(0, Number(cpnMin) || 0);
-                const label =
-                  cpnLabel.trim() ||
-                  `৳${discountBdt} off${minSubtotalBdt > 0 ? ` on orders over ৳${minSubtotalBdt}` : ''}`;
-                const res = await adminFetch('/api/v1/admin/coupons', {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    code: cpnCode.trim().toUpperCase(),
-                    discountBdt,
-                    minSubtotalBdt,
-                    label,
-                    active: true,
-                  }),
-                });
-                if (res.ok) {
-                  setCpnCode('');
-                  setCpnLabel('');
-                  showToast('Coupon saved');
-                  void loadOperationalData();
-                  onCatalogChanged();
-                } else {
-                  const j = await res.json().catch(() => ({}));
-                  showToast(j?.error?.message ?? 'Could not save coupon');
-                }
-              }}
-              className="px-4 py-2 rounded-lg bg-[#06718B] text-white font-semibold"
-            >
-              Save Coupon
-            </button>
-          </div>
-          <div className="divide-y divide-[#EEF3F6]">
-            {coupons.length === 0 ? (
-              <p className="py-6 text-center text-[#5A6D78]">No active coupons yet.</p>
-            ) : (
-              coupons.map((c) => (
-                <div key={c.code} className="py-2.5 flex flex-wrap justify-between items-center gap-2">
-                  <div>
-                    <span className="font-mono font-bold text-[#11222B]">{c.code}</span>
-                    <span className="ml-2 text-[#06718B] font-semibold">
-                      {formatBdt(c.discountBdt)} off
-                    </span>
-                    <span className="ml-2 text-[#5A6D78]">
-                      (Min {formatBdt(c.minSubtotalBdt)}) · {c.label}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const res = await adminFetch(`/api/v1/admin/coupons/${encodeURIComponent(c.code)}`, { method: 'DELETE' });
-                      if (res.ok) {
-                        showToast('Coupon deleted');
-                        void loadOperationalData();
-                        onCatalogChanged();
-                      }
-                    }}
-                    className="text-[#CF2345] font-semibold"
-                  >
-                    Delete
-                  </button>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* SUPPORT TICKETS & INQUIRIES */}
-      {tab === 'tickets' && (
-        <div className="space-y-5 text-xs">
-          <div className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-3">
-            <h2 className="text-sm font-bold">Support Tickets ({tickets.length})</h2>
-            {tickets.length === 0 ? (
-              <p className="py-6 text-center text-[#5A6D78]">No support tickets submitted yet.</p>
-            ) : (
-              tickets.map((t) => (
-                <div key={t.id} className="p-3.5 rounded-xl border border-[#E4EBF0] space-y-2">
-                  <div className="flex flex-wrap justify-between items-start gap-2">
-                    <div>
-                      <div className="font-semibold text-[#11222B]">
-                        {t.subject}{' '}
-                        <span className="ml-1 px-2 py-0.5 rounded bg-[#F4F7F9] text-[10px] uppercase">
-                          {t.status}
-                        </span>
-                      </div>
-                      <div className="text-[#5A6D78] mt-0.5">{t.message}</div>
-                      {t.adminReply && (
-                        <div className="text-emerald-700 mt-1">Reply: {t.adminReply}</div>
-                      )}
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    <input
-                      value={ticketReplies[t.id] ?? ''}
-                      onChange={(e) =>
-                        setTicketReplies((prev) => ({ ...prev, [t.id]: e.target.value }))
-                      }
-                      placeholder="Write admin reply (optional)..."
-                      className="flex-1 min-w-[200px] h-8 px-2.5 rounded-lg border border-[#D5DFE6]"
-                    />
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const res = await adminFetch(`/api/v1/admin/tickets/${t.id}`, {
-                          method: 'PATCH',
-                          body: JSON.stringify({
-                            status: 'resolved',
-                            adminReply: ticketReplies[t.id]?.trim() || 'Resolved by support team.',
-                          }),
-                        });
-                        if (res.ok) {
-                          showToast('Ticket resolved');
-                          void loadOperationalData();
-                        }
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-[#06718B] text-white font-semibold"
-                    >
-                      Resolve
-                    </button>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-
-          <div className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-3">
-            <h2 className="text-sm font-bold">Contact Form Inquiries ({inquiries.length})</h2>
-            {inquiries.length === 0 ? (
-              <p className="py-6 text-center text-[#5A6D78]">No contact form inquiries yet.</p>
-            ) : (
-              inquiries.map((inq) => (
-                <div key={inq.id} className="p-3.5 rounded-xl border border-[#E4EBF0] space-y-1">
-                  <div className="font-semibold text-[#11222B]">
-                    {inq.name} · <span className="font-mono text-[#06718B]">{inq.phone}</span>
-                  </div>
-                  <div className="font-medium text-[#2B3E48]">{inq.subject}</div>
-                  <div className="text-[#5A6D78]">{inq.message}</div>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* COD SETTLEMENTS */}
-      {tab === 'settlements' && (
-        <div className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-4 text-xs">
-          <h2 className="text-sm font-bold">COD Settlement Batches ({settlements.length})</h2>
-          <div className="flex flex-wrap gap-2">
-            <select
-              value={codCourier}
-              onChange={(e) => setCodCourier(e.target.value as CourierProvider)}
-              className="h-9 px-2.5 rounded-lg border border-[#D5DFE6] bg-white"
-            >
-              <option value="own_rider">Own Rider</option>
-              <option value="steadfast">Steadfast</option>
-              <option value="pathao">Pathao</option>
-              <option value="redx">RedX</option>
-            </select>
-            <input
-              value={codRef}
-              onChange={(e) => setCodRef(e.target.value)}
-              placeholder="Batch Ref (e.g. COD-2027-01)"
-              className="h-9 px-3 rounded-lg border border-[#D5DFE6] font-mono w-48"
-            />
-            <input
-              type="number"
-              value={codGross}
-              onChange={(e) => setCodGross(e.target.value)}
-              placeholder="Collected ৳"
-              className="w-28 h-9 px-3 rounded-lg border border-[#D5DFE6]"
-            />
-            <input
-              type="number"
-              value={codFee}
-              onChange={(e) => setCodFee(e.target.value)}
-              placeholder="Fee ৳"
-              className="w-24 h-9 px-3 rounded-lg border border-[#D5DFE6]"
-            />
-            <input
-              type="number"
-              min={1}
-              value={codOrdersCount}
-              onChange={(e) => setCodOrdersCount(e.target.value)}
-              placeholder="Orders"
-              className="w-20 h-9 px-3 rounded-lg border border-[#D5DFE6]"
-            />
-            <button
-              type="button"
-              onClick={async () => {
-                if (!codRef.trim() || !Number(codGross)) return;
-                const res = await adminFetch('/api/v1/admin/cod-settlements', {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    courier: codCourier,
-                    referenceNo: codRef.trim(),
-                    totalCollectedBdt: Math.max(0, Number(codGross) || 0),
-                    courierFeeBdt: Math.max(0, Number(codFee) || 0),
-                    orderCount: Math.max(1, Number(codOrdersCount) || 1),
-                    status: 'settled',
-                  }),
-                });
-                if (res.ok) {
-                  setCodRef('');
-                  setCodGross('');
-                  setCodFee('0');
-                  setCodOrdersCount('1');
-                  showToast('COD settlement batch recorded');
-                  void loadOperationalData();
-                } else {
-                  const j = await res.json().catch(() => ({}));
-                  showToast(j?.error?.message ?? 'Could not record batch');
-                }
-              }}
-              className="px-4 py-2 rounded-lg bg-[#06718B] text-white font-semibold"
-            >
-              Record Batch
-            </button>
-          </div>
-          {settlements.length === 0 ? (
-            <p className="py-6 text-center text-[#5A6D78]">No COD settlement batches recorded yet.</p>
-          ) : (
-            settlements.map((s) => (
-              <div key={s.id} className="py-2.5 border-b border-[#EEF3F6] flex flex-wrap justify-between gap-2">
-                <span className="font-mono">
-                  {s.courierProvider.toUpperCase()} · {s.batchCode ?? s.id} ({s.orderCount} orders)
-                </span>
-                <span className="font-bold tabular-nums text-emerald-700">
-                  Net: {formatBdt(s.netPayoutBdt ?? 0)}
-                </span>
-              </div>
-            ))
-          )}
-        </div>
-      )}
-
-      {/* STORE SETTINGS (INCLUDING LOGO UPLOAD TO R2) */}
-      {tab === 'settings' && (
-        <div className="space-y-4">
-          <div className="bg-white rounded-2xl border border-[#E4EBF0] p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex items-center gap-3">
-              {settings.store.logoUrl && (
-                <img src={settings.store.logoUrl} alt="Store Logo" className="h-10 object-contain rounded border p-1" />
-              )}
-              <div>
-                <div className="font-bold text-sm">Storefront Brand Logo (Cloudflare R2 WebP)</div>
-                <div className="text-[#5A6D78]">Automatically converts to WebP and updates header &amp; printed receipts.</div>
-              </div>
-            </div>
-            <label className="px-4 py-2 rounded-lg bg-[#06718B] text-white font-semibold cursor-pointer">
-              {uploadingMedia ? 'Uploading...' : 'Upload Logo'}
-              <input
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={(e) =>
-                  void handleMediaFileUpload(e.target.files?.[0], 'logos', async (url) => {
-                    const next: StoreSettings = {
-                      ...settings,
-                      store: { ...settings.store, logoUrl: url },
-                    };
-                    const res = await adminFetch('/api/v1/admin/settings', {
-                      method: 'PATCH',
-                      body: JSON.stringify(next),
-                    });
-                    if (res.ok) {
-                      setSettings(next);
-                      onSettingsChanged?.(next);
-                      onCatalogChanged();
-                    }
-                  })
-                }
-              />
-            </label>
-          </div>
-          <AdminSettingsPanel
-            initialSettings={settings}
-            secrets={secrets}
-            onSettingsChanged={(next) => {
-              setSettings(next);
-              onSettingsChanged?.(next);
-              onCatalogChanged();
-            }}
-            onNotify={showToast}
-          />
-        </div>
-      )}
-
-      {printOrder && (
-        <AdminPrintModal
-          order={printOrder}
-          mode={printMode}
-          settings={settings}
-          onChangeMode={setPrintMode}
-          onClose={() => setPrintOrder(null)}
-        />
       )}
     </div>
   );

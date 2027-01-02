@@ -128,6 +128,7 @@ export const productVariants = pgTable(
       .notNull()
       .references(() => products.id, { onDelete: 'cascade' }),
     sku: text('sku').notNull(),
+    barcode: text('barcode'),
     label: text('label').notNull(),
     size: text('size'),
     color: text('color'),
@@ -215,7 +216,7 @@ export const heroSlides = pgTable(
     subtitleBn: text('subtitle_bn').notNull().default(''),
     ctaLabelEn: text('cta_label_en').notNull().default('Shop Now'),
     ctaLabelBn: text('cta_label_bn').notNull().default('এখনই কিনুন'),
-    ctaPath: text('cta_path').notNull().default('/shop'),
+    ctaPath: text('cta_path').notNull().default('/products'),
     secondaryLabelEn: text('secondary_label_en').notNull().default('Categories'),
     secondaryLabelBn: text('secondary_label_bn').notNull().default('ক্যাটাগরি'),
     secondaryPath: text('secondary_path').notNull().default('/categories'),
@@ -312,9 +313,16 @@ export const adminUsers = pgTable(
     id: text('id').primaryKey(),
     email: text('email').notNull(),
     name: text('name').notNull(),
-    role: text('role').notNull().default('owner'), // owner | manager | call_agent | warehouse
+    phone: text('phone'),
+    role: text('role').notNull().default('owner'), // owner | manager | catalog_editor | call_agent | warehouse
     passwordHash: text('password_hash').notNull(),
+    isActive: boolean('is_active').notNull().default(true),
+    useCustomPermissions: boolean('use_custom_permissions').notNull().default(false),
+    permissions: jsonb('permissions').$type<string[]>().notNull().default([]),
+    lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
+    createdBy: text('created_by'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [uniqueIndex('admin_users_email_uidx').on(t.email)]
 );
@@ -568,6 +576,7 @@ export const contactInquiries = pgTable(
     email: text('email').notNull().default(''),
     subject: text('subject').notNull(),
     message: text('message').notNull(),
+    status: text('status').notNull().default('open'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('contact_inquiries_created_idx').on(t.createdAt)]

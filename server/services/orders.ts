@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import { and, desc, eq, gte, inArray, or, sql } from 'drizzle-orm';
-import { getDb, withTransaction, type Database } from '../db/client';
+import { getDb, getPool, withTransaction, type Database } from '../db/client';
 import {
+  contactInquiries,
   idempotencyKeys,
   incompleteCheckouts,
   orderCallLogs,
@@ -51,6 +52,8 @@ export interface CreateOrderInput {
   paymentGatewayNote?: string;
   actor?: string;
   bypassCooldown?: boolean;
+  zeroDeliveryFee?: boolean;
+  isShipping?: boolean;
 }
 
 function buildCartHash(aggregated: Array<{ variantId: string; qty: number }>): string {
@@ -466,8 +469,32 @@ export async function createOrderAtomic(
     const orderId = `ord-${crypto.randomUUID()}`;
     const now = new Date();
 
-    const paymentStatus: OrderRecord['paymentStatus'] =
-      effectivePayment === 'cod' ? 'unpaid' : 'pending_verification';
+    const isPosCash = effectivePayment === 'pos_cash';
+    const waiveDelivery = isPosCash || Boolean(input.zeroDeliveryFee);
+    const effectiveDeliveryFeeBdt = waiveDelivery ? 0 : finalPricing.deliveryFeeBdt;
+    const effectiveTotalBdt = waiveDelivery
+      ? Math.max(
+          0,
+          finalPricing.subtotalBdt -
+            finalPricing.comboDiscountBdt -
+            finalPricing.couponDiscountBdt -
+            finalPricing.prepaidDiscountBdt
+        )
+      : finalPricing.totalBdt;
+
+    const paymentStatus: OrderRecord['paymentStatus'] = isPosCash
+      ? 'paid'
+      : effectivePayment === 'cod'
+        ? 'unpaid'
+        : 'pending_verification';
+
+    const initialStatus: OrderStatus = isPosCash
+      ? input.isShipping
+        ? 'call_confirmed'
+        : 'delivered'
+      : input.channel === 'pos_phone'
+        ? 'call_confirmed'
+        : 'pending';
 
     await tx.insert(orders).values({
       id: orderId,
@@ -486,13 +513,13 @@ export async function createOrderAtomic(
       comboDiscountBdt: finalPricing.comboDiscountBdt,
       couponDiscountBdt: finalPricing.couponDiscountBdt,
       prepaidDiscountBdt: finalPricing.prepaidDiscountBdt,
-      deliveryFeeBdt: finalPricing.deliveryFeeBdt,
-      totalBdt: finalPricing.totalBdt,
-      advanceRequiredBdt: finalPricing.advanceRequiredBdt,
+      deliveryFeeBdt: effectiveDeliveryFeeBdt,
+      totalBdt: effectiveTotalBdt,
+      advanceRequiredBdt: isPosCash ? 0 : finalPricing.advanceRequiredBdt,
       paymentMethod: effectivePayment,
       paymentStatus,
       paymentGatewayNote: input.paymentGatewayNote ?? null,
-      status: input.channel === 'pos_phone' ? 'call_confirmed' : 'pending',
+      status: initialStatus,
       riskScore: risk.score,
       riskLevel: risk.level,
       courierSuccessRatePct: risk.courierSuccessRatePct,
@@ -618,19 +645,38 @@ export async function updateOrderStatusTransactional(params: {
     }
 
     const now = new Date();
-    const shouldRestock =
-      (params.status === 'cancelled' || params.status === 'returned') &&
-      lockedOrder.stock_restocked_at === null;
+    const isTerminalRestockStatus = params.status === 'cancelled' || params.status === 'returned';
+    const shouldRestock = isTerminalRestockStatus && lockedOrder.stock_restocked_at === null;
+    const shouldRededuct = !isTerminalRestockStatus && lockedOrder.stock_restocked_at !== null;
 
     const affectedProductIds: string[] = [];
 
-    if (shouldRestock) {
+    if (shouldRestock || shouldRededuct) {
       const items = await tx
         .select()
         .from(orderItems)
         .where(eq(orderItems.orderId, lockedOrder.id));
 
-      const variantIds = Array.from(new Set(items.map((i) => i.variantId))).sort();
+      // Aggregate by variantId so duplicate line items lock & check total qty atomically
+      const qtyByVariant = new Map<
+        string,
+        { variantId: string; productId: string; titleEn: string; qty: number }
+      >();
+      for (const item of items) {
+        const existing = qtyByVariant.get(item.variantId);
+        if (existing) {
+          existing.qty += item.qty;
+        } else {
+          qtyByVariant.set(item.variantId, {
+            variantId: item.variantId,
+            productId: item.productId,
+            titleEn: item.titleEn,
+            qty: item.qty,
+          });
+        }
+      }
+
+      const variantIds = Array.from(qtyByVariant.keys()).sort();
       if (variantIds.length > 0) {
         const lockedVars = await client.query<{ id: string; sku: string; stock_qty: number }>(
           `SELECT id, sku, stock_qty FROM product_variants WHERE id = ANY($1::text[]) ORDER BY id ASC FOR UPDATE`,
@@ -638,33 +684,51 @@ export async function updateOrderStatusTransactional(params: {
         );
         const varMap = new Map(lockedVars.rows.map((v) => [v.id, v]));
 
-        for (const item of items) {
-          const v = varMap.get(item.variantId);
+        if (shouldRededuct) {
+          for (const agg of qtyByVariant.values()) {
+            const v = varMap.get(agg.variantId);
+            if (!v || v.stock_qty < agg.qty) {
+              throw new AppError(
+                409,
+                'OUT_OF_STOCK',
+                `Cannot reactivate order ${lockedOrder.order_no}: insufficient stock for ${agg.titleEn} (need ${agg.qty}, available ${v?.stock_qty ?? 0}).`
+              );
+            }
+          }
+        }
+
+        for (const agg of qtyByVariant.values()) {
+          const v = varMap.get(agg.variantId);
           if (!v) continue;
-          const nextQty = v.stock_qty + item.qty;
+          const deltaQty = shouldRestock ? agg.qty : -agg.qty;
+          const nextQty = v.stock_qty + deltaQty;
           v.stock_qty = nextQty;
 
           await tx
             .update(productVariants)
             .set({ stockQty: nextQty, updatedAt: now })
-            .where(eq(productVariants.id, item.variantId));
+            .where(eq(productVariants.id, agg.variantId));
 
           await tx.insert(stockMovements).values({
             id: `mov-${crypto.randomUUID()}`,
-            productId: item.productId,
-            productTitle: item.titleEn,
-            variantId: item.variantId,
+            productId: agg.productId,
+            productTitle: agg.titleEn,
+            variantId: agg.variantId,
             variantSku: v.sku,
-            deltaQty: item.qty,
+            deltaQty,
             balanceAfter: nextQty,
-            reason: 'return_restock',
+            reason: shouldRestock ? 'return_restock' : 'online_sale',
             refOrderNo: lockedOrder.order_no,
             actor: params.actor,
-            note: params.note || `Auto-restock on order ${params.status}`,
+            note:
+              params.note ||
+              (shouldRestock
+                ? `Auto-restock on order ${params.status}`
+                : `Auto re-deduct on order reactivated to ${params.status}`),
             createdAt: now,
           });
 
-          affectedProductIds.push(item.productId);
+          affectedProductIds.push(agg.productId);
         }
       }
     }
@@ -675,6 +739,8 @@ export async function updateOrderStatusTransactional(params: {
     };
     if (shouldRestock) {
       updatePayload.stockRestockedAt = now;
+    } else if (shouldRededuct) {
+      updatePayload.stockRestockedAt = null;
     }
     if (params.returnReason) {
       updatePayload.returnReason = params.returnReason;
@@ -756,65 +822,94 @@ export async function listOrdersPaginated(params: {
 }
 
 export async function computeAdminOverview(): Promise<OverviewMetrics> {
-  const db = getDb();
-  const [allOrders, allItems, incompleteCount, openTicketsCount, customerCount] = await Promise.all([
-    db.select().from(orders),
-    db.select().from(orderItems),
-    db
-      .select({ c: sql<number>`count(*)::int` })
-      .from(incompleteCheckouts)
-      .where(sql`${incompleteCheckouts.convertedOrderNo} IS NULL`),
-    db
-      .select({ c: sql<number>`count(*)::int` })
-      .from(supportTickets)
-      .where(sql`${supportTickets.status} <> 'resolved'`),
-    db.select({ c: sql<number>`count(*)::int` }).from(customers),
+  const pool = getPool();
+
+  const [
+    orderAggRes,
+    deliveredCogsRes,
+    channelRes,
+    rtoRes,
+    stockAggRes,
+    auxCountsRes,
+  ] = await Promise.all([
+    pool.query<{
+      total_orders: number;
+      delivered_orders: number;
+      returned_orders: number;
+      pending_confirmation: number;
+      gross_revenue_bdt: string;
+      courier_fee_bdt: string;
+      rto_loss_bdt: string;
+    }>(`
+      SELECT
+        COUNT(*)::int AS total_orders,
+        COUNT(*) FILTER (WHERE status IN ('delivered', 'partial_delivered'))::int AS delivered_orders,
+        COUNT(*) FILTER (WHERE status = 'returned')::int AS returned_orders,
+        COUNT(*) FILTER (WHERE status IN ('pending', 'no_answer'))::int AS pending_confirmation,
+        COALESCE(SUM(total_bdt) FILTER (WHERE status IN ('delivered', 'partial_delivered')), 0)::bigint AS gross_revenue_bdt,
+        COALESCE(SUM(delivery_fee_bdt) FILTER (WHERE status IN ('delivered', 'partial_delivered')), 0)::bigint AS courier_fee_bdt,
+        COALESCE(SUM(COALESCE(rto_loss_bdt, GREATEST(delivery_fee_bdt, 100))) FILTER (WHERE status = 'returned'), 0)::bigint AS rto_loss_bdt
+      FROM orders
+    `),
+    pool.query<{ cogs_bdt: string; has_delivered_cogs: boolean }>(`
+      SELECT
+        COALESCE(SUM(oi.cost_price_bdt::bigint * oi.qty::bigint), 0)::bigint AS cogs_bdt,
+        COALESCE(BOOL_OR(oi.cost_price_bdt > 0), false) AS has_delivered_cogs
+      FROM order_items oi
+      INNER JOIN orders o ON o.id = oi.order_id
+      WHERE o.status IN ('delivered', 'partial_delivered')
+    `),
+    pool.query<{ channel: string; orders: number; revenue_bdt: string }>(`
+      SELECT
+        channel,
+        COUNT(*)::int AS orders,
+        COALESCE(SUM(total_bdt) FILTER (WHERE status NOT IN ('cancelled', 'returned')), 0)::bigint AS revenue_bdt
+      FROM orders
+      GROUP BY channel
+      ORDER BY orders DESC
+    `),
+    pool.query<{ reason: string; count: number; loss_bdt: string }>(`
+      SELECT
+        COALESCE(return_reason, 'customer_refused') AS reason,
+        COUNT(*)::int AS count,
+        COALESCE(SUM(COALESCE(rto_loss_bdt, GREATEST(delivery_fee_bdt, 100))), 0)::bigint AS loss_bdt
+      FROM orders
+      WHERE status = 'returned'
+      GROUP BY COALESCE(return_reason, 'customer_refused')
+      ORDER BY count DESC
+    `),
+    pool.query<{ low_stock_count: number; out_of_stock_count: number }>(`
+      SELECT
+        COUNT(*) FILTER (WHERE pv.stock_qty > 0 AND pv.stock_qty <= 5)::int AS low_stock_count,
+        COUNT(*) FILTER (WHERE pv.stock_qty <= 0)::int AS out_of_stock_count
+      FROM product_variants pv
+      INNER JOIN products p ON p.id = pv.product_id
+      WHERE p.status <> 'archived'
+    `),
+    pool.query<{
+      incomplete_leads: number;
+      open_tickets: number;
+      total_customers: number;
+      unread_inquiries: number;
+    }>(`
+      SELECT
+        (SELECT COUNT(*)::int FROM incomplete_checkouts WHERE converted_order_no IS NULL) AS incomplete_leads,
+        (SELECT COUNT(*)::int FROM support_tickets WHERE status <> 'resolved') AS open_tickets,
+        (SELECT COUNT(*)::int FROM customers) AS total_customers,
+        (SELECT COUNT(*)::int FROM contact_inquiries WHERE COALESCE(status, 'open') <> 'resolved') AS unread_inquiries
+    `),
   ]);
 
-  const cogsByOrder = new Map<string, number>();
-  for (const it of allItems) {
-    cogsByOrder.set(it.orderId, (cogsByOrder.get(it.orderId) ?? 0) + it.costPriceBdt * it.qty);
-  }
+  const agg = orderAggRes.rows[0];
+  const cogsRow = deliveredCogsRes.rows[0];
+  const stockRow = stockAggRes.rows[0];
+  const auxRow = auxCountsRes.rows[0];
 
-  let grossRevenueBdt = 0;
-  let cogsBdt = 0;
-  let courierFeeBdt = 0;
-  let rtoLossBdt = 0;
-  let deliveredOrders = 0;
-  let returnedOrders = 0;
-  let pendingConfirmation = 0;
-
-  const rtoMap = new Map<ReturnReason, { count: number; lossBdt: number }>();
-  const channelMap = new Map<OrderChannel, { orders: number; revenueBdt: number }>();
-
-  for (const o of allOrders) {
-    const ch = o.channel as OrderChannel;
-    const chEntry = channelMap.get(ch) ?? { orders: 0, revenueBdt: 0 };
-    chEntry.orders += 1;
-    if (o.status !== 'cancelled' && o.status !== 'returned') {
-      chEntry.revenueBdt += o.totalBdt;
-    }
-    channelMap.set(ch, chEntry);
-
-    if (o.status === 'pending' || o.status === 'no_answer') {
-      pendingConfirmation += 1;
-    }
-    if (o.status === 'delivered' || o.status === 'partial_delivered') {
-      deliveredOrders += 1;
-      grossRevenueBdt += o.totalBdt;
-      cogsBdt += cogsByOrder.get(o.id) ?? 0;
-      courierFeeBdt += o.deliveryFeeBdt;
-    } else if (o.status === 'returned') {
-      returnedOrders += 1;
-      const loss = o.rtoLossBdt ?? Math.max(o.deliveryFeeBdt, 100);
-      rtoLossBdt += loss;
-      const reason = (o.returnReason ?? 'customer_refused') as ReturnReason;
-      const rEntry = rtoMap.get(reason) ?? { count: 0, lossBdt: 0 };
-      rEntry.count += 1;
-      rEntry.lossBdt += loss;
-      rtoMap.set(reason, rEntry);
-    }
-  }
+  const grossRevenueBdt = Number(agg?.gross_revenue_bdt ?? 0);
+  const cogsBdt = Number(cogsRow?.cogs_bdt ?? 0);
+  const courierFeeBdt = Number(agg?.courier_fee_bdt ?? 0);
+  const rtoLossBdt = Number(agg?.rto_loss_bdt ?? 0);
+  const hasDeliveredCogs = Boolean(cogsRow?.has_delivered_cogs);
 
   const rtoLabels: Record<ReturnReason, string> = {
     size_mismatch: 'Size Mismatch',
@@ -831,23 +926,30 @@ export async function computeAdminOverview(): Promise<OverviewMetrics> {
     courierFeeBdt,
     rtoLossBdt,
     netProfitBdt: grossRevenueBdt - cogsBdt - courierFeeBdt - rtoLossBdt,
-    totalOrders: allOrders.length,
-    deliveredOrders,
-    returnedOrders,
-    pendingConfirmation,
-    incompleteLeads: incompleteCount[0]?.c ?? 0,
-    openTickets: openTicketsCount[0]?.c ?? 0,
-    totalCustomers: customerCount[0]?.c ?? 0,
-    rtoByReason: Array.from(rtoMap.entries()).map(([reason, stats]) => ({
-      reason,
-      label: rtoLabels[reason],
-      count: stats.count,
-      lossBdt: stats.lossBdt,
-    })),
-    channelBreakdown: Array.from(channelMap.entries()).map(([channel, stats]) => ({
-      channel,
-      orders: stats.orders,
-      revenueBdt: stats.revenueBdt,
+    hasDeliveredCogs,
+    totalOrders: Number(agg?.total_orders ?? 0),
+    deliveredOrders: Number(agg?.delivered_orders ?? 0),
+    returnedOrders: Number(agg?.returned_orders ?? 0),
+    pendingConfirmation: Number(agg?.pending_confirmation ?? 0),
+    lowStockCount: Number(stockRow?.low_stock_count ?? 0),
+    outOfStockCount: Number(stockRow?.out_of_stock_count ?? 0),
+    unreadInquiries: Number(auxRow?.unread_inquiries ?? 0),
+    incompleteLeads: Number(auxRow?.incomplete_leads ?? 0),
+    openTickets: Number(auxRow?.open_tickets ?? 0),
+    totalCustomers: Number(auxRow?.total_customers ?? 0),
+    rtoByReason: rtoRes.rows.map((r) => {
+      const reason = r.reason as ReturnReason;
+      return {
+        reason,
+        label: rtoLabels[reason] ?? r.reason,
+        count: Number(r.count),
+        lossBdt: Number(r.loss_bdt),
+      };
+    }),
+    channelBreakdown: channelRes.rows.map((c) => ({
+      channel: c.channel as OrderChannel,
+      orders: Number(c.orders),
+      revenueBdt: Number(c.revenue_bdt),
     })),
   };
 }

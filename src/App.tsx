@@ -395,6 +395,19 @@ export default function App() {
   const isSidebarCategoryActive = (slug: string) =>
     route.name === 'shop' && route.categorySlug === slug;
 
+  if (route.name === 'admin') {
+    return (
+      <AdminCommandCenter
+        settings={settings}
+        storeName={settings.store.storeName}
+        storeLogoUrl={settings.store.logoUrl}
+        onNavigateStorefront={() => navigate('/')}
+        onCatalogChanged={() => void loadBootstrap()}
+        onSettingsChanged={(next) => setSettings(next)}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen flex bg-[#F4F6F8] text-[#11222B]">
       {/* Persistent Desktop Left Category Rail (Signature SkyBuyBD shell) */}
@@ -839,13 +852,6 @@ export default function App() {
           {route.name === 'about' && <AboutPage settings={settings} onNavigate={navigate} />}
           {route.name === 'contact' && <ContactPage settings={settings} />}
           {route.name === 'policy' && <PolicyPage type={route.type} settings={settings} />}
-
-          {route.name === 'admin' && (
-            <AdminCommandCenter
-              onCatalogChanged={() => void loadBootstrap()}
-              onSettingsChanged={(next) => setSettings(next)}
-            />
-          )}
 
           {route.name === 'docs' && <DocsHubView />}
         </main>

@@ -5,17 +5,27 @@ import { getDb } from '../db/client';
 import { adminUsers, customers, sessions } from '../db/schema';
 import { getEnv } from '../config/env';
 import { AppError } from './errorHandler';
+import {
+  type AdminPermission,
+  type AdminRole,
+  hasAnyPermission,
+  resolveEffectivePermissions,
+} from '../../src/shared/permissions';
 
 export const CUSTOMER_COOKIE = 'fsg_cust_sid';
 export const ADMIN_COOKIE = 'fsg_adm_sid';
 
-export type AdminRole = 'owner' | 'manager' | 'call_agent' | 'warehouse';
+export type { AdminPermission, AdminRole };
 
 export interface AuthenticatedAdmin {
   id: string;
   email: string;
   name: string;
+  phone: string | null;
   role: AdminRole;
+  isActive: boolean;
+  useCustomPermissions: boolean;
+  permissions: AdminPermission[];
   sessionHash: string;
 }
 
@@ -171,13 +181,23 @@ export async function resolveAdminFromRequest(req: Request): Promise<Authenticat
     .where(eq(adminUsers.id, session.subjectId))
     .limit(1);
 
-  if (!admin) return null;
+  if (!admin || !admin.isActive) return null;
+
+  const permissions = resolveEffectivePermissions(
+    admin.role,
+    admin.useCustomPermissions,
+    admin.permissions
+  );
 
   return {
     id: admin.id,
     email: admin.email,
     name: admin.name,
+    phone: admin.phone ?? null,
     role: admin.role as AdminRole,
+    isActive: admin.isActive,
+    useCustomPermissions: admin.useCustomPermissions,
+    permissions,
     sessionHash: h,
   };
 }
@@ -247,6 +267,28 @@ export function requireAdminRole(allowedRoles: AdminRole[]) {
       );
     }
     return next();
+  };
+}
+
+export function requireAdminPermission(
+  required: AdminPermission | readonly AdminPermission[]
+) {
+  const list = Array.isArray(required) ? required : [required];
+  return (req: Request, _res: Response, next: NextFunction): void => {
+    if (!req.admin) {
+      return next(new AppError(401, 'ADMIN_UNAUTHORIZED', 'Admin authentication is required.'));
+    }
+    if (req.admin.role === 'owner' || hasAnyPermission(req.admin.permissions, list)) {
+      return next();
+    }
+    return next(
+      new AppError(
+        403,
+        'ADMIN_FORBIDDEN',
+        `Missing required permission: ${list.join(' or ')}.`,
+        { requiredPermissions: list }
+      )
+    );
   };
 }
 
