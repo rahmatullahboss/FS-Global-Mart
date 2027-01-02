@@ -676,7 +676,6 @@ export default function App() {
               { path: '/', label: locale === 'bn' ? 'হোম' : 'Home', active: route.name === 'home' },
               { path: '/products', label: locale === 'bn' ? 'সব পণ্য' : 'Shop All', active: route.name === 'shop' },
               { path: '/categories', label: locale === 'bn' ? 'ক্যাটাগরি' : 'Categories', active: route.name === 'categories' },
-              { path: '/delivery-info', label: locale === 'bn' ? 'ডেলিভারি তথ্য' : 'Delivery Info', active: route.name === 'shipping' },
               { path: '/track', label: locale === 'bn' ? 'অর্ডার ট্র্যাক' : 'Track Order', active: route.name === 'track' },
               { path: '/lp/royal-cotton-panjabi', label: locale === 'bn' ? 'কম্বো অফার' : 'Combo Offer', active: route.name === 'funnel' },
             ].map((nav) => (
@@ -821,7 +820,9 @@ export default function App() {
             />
           )}
 
-          {route.name === 'track' && <OrderTrackingView />}
+          {route.name === 'track' && (
+            <OrderTrackingView user={user} onNavigate={navigate} />
+          )}
 
           {route.name === 'funnel' && funnelProduct && (
             <LandingFunnelView
@@ -904,7 +905,6 @@ export default function App() {
                 {[
                   { path: '/about', label: 'About Us' },
                   { path: '/contact', label: 'Contact Us' },
-                  { path: '/delivery-info', label: 'Delivery Charges & Policy' },
                   { path: '/return-refund-policy', label: 'Return & Refund Policy' },
                   { path: '/privacy-policy', label: 'Privacy Policy' },
                   { path: '/terms-conditions', label: 'Terms & Conditions' },

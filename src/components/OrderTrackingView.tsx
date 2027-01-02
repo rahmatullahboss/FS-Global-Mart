@@ -1,27 +1,76 @@
-import { useState } from 'react';
-import { PackageCheck, Phone, Search, ShieldCheck, Truck } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { LogIn, PackageCheck, Phone, Search, ShieldCheck, Truck, UserPlus } from 'lucide-react';
+import { apiHeaders } from '../lib/clientStore';
 import { formatBdt } from '../shared/bd';
-import type { PublicOrderTrackingRecord } from '../shared/types';
+import type {
+  ApiEnvelope,
+  OrderRecord,
+  PublicOrderTrackingRecord,
+  UserAccount,
+} from '../shared/types';
 
 interface OrderTrackingViewProps {
   initialQuery?: string;
+  user?: UserAccount | null;
+  onNavigate?: (path: string) => void;
 }
 
 const PIPELINE = [
-  'pending_call',
-  'confirmed',
-  'packed',
-  'dispatched',
-  'delivered',
+  { key: 'pending', label: 'Order Placed' },
+  { key: 'call_confirmed', label: 'Confirmed' },
+  { key: 'packed', label: 'Packed' },
+  { key: 'handed_to_courier', label: 'In Delivery' },
+  { key: 'delivered', label: 'Delivered' },
 ] as const;
 
-export function OrderTrackingView({ initialQuery = '' }: OrderTrackingViewProps) {
+function getPipelineIndex(status: string): number {
+  if (status === 'pending' || status === 'no_answer' || status === 'hold') return 0;
+  if (status === 'call_confirmed' || status === 'processing') return 1;
+  if (status === 'packed') return 2;
+  if (status === 'handed_to_courier' || status === 'in_transit') return 3;
+  if (status === 'delivered' || status === 'partial_delivered') return 4;
+  return -1;
+}
+
+export function OrderTrackingView({
+  initialQuery = '',
+  user = null,
+  onNavigate,
+}: OrderTrackingViewProps) {
   const [orderNo, setOrderNo] = useState(initialQuery);
   const [phone, setPhone] = useState('');
-  const [result, setResult] = useState<PublicOrderTrackingRecord | null>(null);
+  const [result, setResult] = useState<PublicOrderTrackingRecord | OrderRecord | null>(null);
+  const [myOrders, setMyOrders] = useState<OrderRecord[]>([]);
+  const [loadingMyOrders, setLoadingMyOrders] = useState(false);
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!user) {
+      setMyOrders([]);
+      return;
+    }
+    let active = true;
+    setLoadingMyOrders(true);
+    fetch('/api/v1/account', { headers: apiHeaders() })
+      .then((r) => r.json())
+      .then((json: ApiEnvelope<{ orders: OrderRecord[] }>) => {
+        if (!active || !json.success || !json.data) return;
+        const orders = json.data.orders ?? [];
+        setMyOrders(orders);
+        if (orders[0] && !searched) {
+          setResult(orders[0]);
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (active) setLoadingMyOrders(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user?.id]);
 
   const runSearch = async () => {
     const trimmedOrder = orderNo.trim();
@@ -53,9 +102,9 @@ export function OrderTrackingView({ initialQuery = '' }: OrderTrackingViewProps)
     }
   };
 
-  const currentIdx = result
-    ? PIPELINE.indexOf(result.status as (typeof PIPELINE)[number])
-    : -1;
+  const currentIdx = result ? getPipelineIndex(result.status) : -1;
+  const displayPhone =
+    result && 'maskedPhone' in result ? result.maskedPhone : result ? result.phone : '';
 
   return (
     <div className="max-w-4xl mx-auto px-4 py-8 space-y-6">
@@ -64,10 +113,12 @@ export function OrderTrackingView({ initialQuery = '' }: OrderTrackingViewProps)
           <div>
             <h1 className="text-xl font-bold text-[#11222B]">Track Your Order</h1>
             <p className="text-sm text-[#5A6D78] mt-1">
-              Enter your Order Number and the 11-digit Bangladesh mobile number used at checkout to verify and view live delivery status.
+              {user
+                ? 'Your recent orders are loaded below automatically. You can also search any order using Order Number and phone number.'
+                : 'Enter your Order Number and the 11-digit Bangladesh mobile number used at checkout, or sign in to view your orders automatically.'}
             </p>
           </div>
-          <span className="hidden sm:inline-flex items-center gap-1.5 text-xs font-medium text-[#06718B] bg-[#E6F4F7] px-3 py-1.5 rounded-full">
+          <span className="hidden sm:inline-flex items-center gap-1.5 text-xs font-medium text-[#06718B] bg-[#E6F4F7] px-3 py-1.5 rounded-full shrink-0">
             <ShieldCheck className="w-3.5 h-3.5" />
             Privacy Protected
           </span>
@@ -113,6 +164,94 @@ export function OrderTrackingView({ initialQuery = '' }: OrderTrackingViewProps)
         {errorMsg && <p className="text-xs font-medium text-[#CF2345]">{errorMsg}</p>}
       </div>
 
+      {/* Logged-out prompt for easy one-click tracking */}
+      {!user && onNavigate && (
+        <div className="bg-[#F4FAFC] rounded-2xl border border-[#CBE4EA] p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-0.5">
+            <h2 className="text-sm font-bold text-[#11222B]">
+              Want automatic order tracking?
+            </h2>
+            <p className="text-xs text-[#5A6D78]">
+              Sign in or create an account to see all your orders and delivery updates automatically without typing order numbers.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onNavigate('/account')}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#06718B] text-white text-xs font-semibold hover:bg-[#055B70]"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              Sign In
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('/account')}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-white border border-[#06718B] text-[#06718B] text-xs font-semibold hover:bg-[#E6F4F7]"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              Create Account
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Logged-in automatic order list */}
+      {user && (
+        <div className="bg-white rounded-2xl border border-[#E4EBF0] p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold text-[#11222B]">
+              Your Orders ({myOrders.length})
+            </h2>
+            {onNavigate && (
+              <button
+                type="button"
+                onClick={() => onNavigate('/account/orders')}
+                className="text-xs font-semibold text-[#06718B] hover:underline"
+              >
+                View All in Account
+              </button>
+            )}
+          </div>
+          {loadingMyOrders ? (
+            <p className="text-xs text-[#5A6D78] py-2">Loading your orders...</p>
+          ) : myOrders.length === 0 ? (
+            <p className="text-xs text-[#5A6D78] py-2">
+              No orders found on your account yet. Place an order or use the lookup form above.
+            </p>
+          ) : (
+            <div className="grid sm:grid-cols-2 gap-2.5">
+              {myOrders.slice(0, 6).map((ord) => {
+                const selected = result?.orderNo === ord.orderNo;
+                return (
+                  <button
+                    key={ord.id}
+                    type="button"
+                    onClick={() => setResult(ord)}
+                    className={`text-left p-3 rounded-xl border transition-colors text-xs ${
+                      selected
+                        ? 'border-[#06718B] bg-[#E6F4F7]/60'
+                        : 'border-[#E4EBF0] hover:border-[#06718B]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-bold text-[#11222B]">{ord.orderNo}</span>
+                      <span className="font-bold text-[#CF2345] tabular-nums">
+                        {formatBdt(ord.totalBdt)}
+                      </span>
+                    </div>
+                    <div className="mt-1 flex items-center justify-between text-[#5A6D78]">
+                      <span className="capitalize">{ord.status.replaceAll('_', ' ')}</span>
+                      <span>{ord.district}</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {searched && !result && !loading && !errorMsg && (
         <div className="bg-white rounded-xl border border-[#E4EBF0] p-8 text-center text-sm text-[#5A6D78]">
           No matching order found for <strong className="text-[#11222B]">{orderNo}</strong>.
@@ -126,7 +265,7 @@ export function OrderTrackingView({ initialQuery = '' }: OrderTrackingViewProps)
               <div className="font-mono text-base font-bold text-[#11222B]">{result.orderNo}</div>
               <div className="text-xs text-[#5A6D78] mt-0.5">
                 {result.customerName} · {result.district} ·{' '}
-                <span className="font-mono">{result.maskedPhone}</span>
+                <span className="font-mono">{displayPhone}</span>
               </div>
             </div>
             <div className="text-right tabular-nums">
@@ -148,7 +287,7 @@ export function OrderTrackingView({ initialQuery = '' }: OrderTrackingViewProps)
                 <strong className="uppercase">{result.courierProvider ?? 'Assigned'}</strong> ·
                 Tracking{' '}
                 <span className="font-mono font-semibold text-[#11222B]">
-                  {result.consignmentId}
+                  {result.consignmentId || 'Assigned'}
                 </span>
               </span>
             </div>
@@ -159,7 +298,7 @@ export function OrderTrackingView({ initialQuery = '' }: OrderTrackingViewProps)
               const done = currentIdx >= idx;
               return (
                 <div
-                  key={step}
+                  key={step.key}
                   className={`rounded-lg p-2.5 text-center text-[11px] font-medium border ${
                     done
                       ? 'bg-[#E6F4F7] border-[#06718B] text-[#06718B]'
@@ -167,7 +306,7 @@ export function OrderTrackingView({ initialQuery = '' }: OrderTrackingViewProps)
                   }`}
                 >
                   <PackageCheck className="w-3.5 h-3.5 mx-auto mb-1" />
-                  <span className="capitalize">{step.replaceAll('_', ' ')}</span>
+                  <span>{step.label}</span>
                 </div>
               );
             })}
