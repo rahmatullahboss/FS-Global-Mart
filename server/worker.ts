@@ -4,6 +4,7 @@ import { createApp } from './app';
 import { parseEnvRecord } from './config/env';
 import { createRequestDb } from './db/client';
 import { ensureAdditiveSchema } from './db/ensureSchema';
+import { pruneExpiredOperationalRows } from './db/maintenance';
 import {
   runWithRequestContext,
   type WorkerFetcher,
@@ -103,7 +104,6 @@ export default {
     env: CloudflareWorkerEnv,
     ctx: WorkerExecutionContext
   ): Promise<void> {
-    if (!env.MEILI_VPC && !env.MEILI_HOST) return;
     const appEnv = buildAppEnvFromWorkerBindings(env);
     const usingHyperdrive = Boolean(env.HYPERDRIVE?.connectionString);
     const { pool, db, close } = createRequestDb(appEnv.DATABASE_URL, 2);
@@ -120,7 +120,12 @@ export default {
           meiliVpc: env.MEILI_VPC,
         },
         async () => {
-          await processOutboxEventsBatch(50);
+          if (env.MEILI_VPC || env.MEILI_HOST) {
+            await processOutboxEventsBatch(50);
+          }
+          await pruneExpiredOperationalRows(pool).catch((err) => {
+            console.warn('[maintenance] Operational table prune error:', err);
+          });
         }
       );
     } finally {

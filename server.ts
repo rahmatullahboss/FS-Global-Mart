@@ -5,6 +5,7 @@ import { createServer as createViteServer } from 'vite';
 import { getEnv } from './server/config/env';
 import { closeDbPool, getPool } from './server/db/client';
 import { ensureAdditiveSchema } from './server/db/ensureSchema';
+import { pruneExpiredOperationalRows } from './server/db/maintenance';
 import { createApp } from './server/app';
 import { configureMeilisearchIndex, processOutboxEventsBatch } from './server/services/meilisearch';
 
@@ -46,6 +47,14 @@ async function startServer() {
     outboxTimer.unref();
   }
 
+  // Hourly prune of expired TTL rows (rate_limit_buckets, sessions, otp_challenges, idempotency_keys)
+  const maintenanceTimer = setInterval(() => {
+    void pruneExpiredOperationalRows(getPool()).catch((err) => {
+      console.warn('[maintenance] Operational table prune error:', err);
+    });
+  }, 60 * 60 * 1000);
+  maintenanceTimer.unref();
+
   const server = app.listen(env.PORT, '0.0.0.0', () => {
     console.log(
       `[fs-global-mart] Production API & Storefront listening on http://0.0.0.0:${env.PORT} (${env.NODE_ENV})`
@@ -55,6 +64,7 @@ async function startServer() {
   const shutdown = async (signal: string) => {
     console.log(`[fs-global-mart] Received ${signal}, shutting down gracefully...`);
     if (outboxTimer) clearInterval(outboxTimer);
+    clearInterval(maintenanceTimer);
     server.close(async () => {
       await closeDbPool();
       process.exit(0);

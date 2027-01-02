@@ -52,9 +52,9 @@ test('patternToBarRuns preserves quiet zones and total modules', () => {
   assert.equal(bars[0].x, 10);
 });
 
-test('computeProductLabelGeometry fits 12-digit numeric barcode on 50x25, 50x30, and 38x25 rolls', () => {
+test('computeProductLabelGeometry fits 12-digit numeric barcode on all 5 thermal roll sizes', () => {
   const code = '200100001234';
-  for (const size of ['50x25', '50x30', '38x25'] as const) {
+  for (const size of ['50x25', '50x30', '38x25', '40x30', '60x40'] as const) {
     const geom = computeProductLabelGeometry(code, size);
     assert.equal(geom.encoding, 'code128c');
     assert.equal(geom.totalModules, 121);

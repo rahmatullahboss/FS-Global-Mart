@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Barcode, Download, Printer, Sparkles, X } from 'lucide-react';
 import { adminFetch } from '../../lib/clientStore';
 import {
@@ -55,6 +55,14 @@ export function AdminBarcodeModal({
   const [bulkAssigning, setBulkAssigning] = useState(false);
   const [printing, setPrinting] = useState(false);
   const [previewIdx, setPreviewIdx] = useState(0);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   const previewItem = items[previewIdx] ?? items[0];
   const previewScanCode = previewItem?.barcode?.trim() || previewItem?.sku || '';
@@ -203,7 +211,15 @@ export function AdminBarcodeModal({
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#11222B]/60 p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#11222B]/60 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Print thermal barcode labels"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="w-full max-w-xl bg-white rounded-2xl border border-[#DCE5EC] shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
         <div className="flex items-center justify-between px-5 py-4 border-b border-[#E6EDF2]">
           <div className="flex items-center gap-2">
@@ -326,8 +342,8 @@ export function AdminBarcodeModal({
               <div
                 className="bg-white border border-[#11222B]/30 rounded-md shadow-sm px-3 py-2 flex flex-col items-center justify-between text-center"
                 style={{
-                  width: labelSize === '38x25' ? 210 : 268,
-                  minHeight: labelSize === '50x30' ? 148 : 126,
+                  width: Math.min(310, Math.round(THERMAL_LABEL_SPECS[labelSize].widthMm * 5.2)),
+                  minHeight: Math.round(THERMAL_LABEL_SPECS[labelSize].heightMm * 5),
                 }}
               >
                 <div className="w-full space-y-0.5">

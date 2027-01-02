@@ -24,7 +24,7 @@ import {
   verifyPassword,
 } from '../middleware/auth';
 import { rateLimit, rejectHoneypot, verifyTurnstile } from '../middleware/rateLimit';
-import { setPrivateNoStore } from '../middleware/cache';
+import { sendCachedJson, setPrivateNoStore } from '../middleware/cache';
 import { hydrateOrdersByIds } from '../services/orders';
 import { hydrateProductsByIds } from '../services/catalog';
 import { getEnv } from '../config/env';
@@ -75,13 +75,16 @@ async function buildCustomerSessionResponse(
 
 accountRouter.get(
   '/auth/config',
-  asyncHandler(async (_req, res) => {
+  asyncHandler(async (req, res) => {
     const env = getEnv();
-    res.json(
+    sendCachedJson(
+      req,
+      res,
       ok({
         googleClientId: env.GOOGLE_CLIENT_ID ?? null,
         turnstileSiteKey: env.TURNSTILE_SITE_KEY ?? null,
-      })
+      }),
+      { maxAgeSeconds: 300, sMaxAgeSeconds: 600, staleWhileRevalidateSeconds: 1800 }
     );
   })
 );

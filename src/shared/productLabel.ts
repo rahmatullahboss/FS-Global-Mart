@@ -2,7 +2,7 @@ import { encodeProductBarcodePattern } from './code128';
 import { formatBdt } from './bd';
 import type { AvailabilityMode } from './types';
 
-export type ThermalLabelSize = '50x25' | '50x30' | '38x25';
+export type ThermalLabelSize = '50x25' | '50x30' | '38x25' | '40x30' | '60x40';
 
 export interface ThermalLabelSpec {
   id: ThermalLabelSize;
@@ -63,6 +63,36 @@ export const THERMAL_LABEL_SPECS: Record<ThermalLabelSize, ThermalLabelSpec> = {
     barHeightMm: 13,
     bottomTextMarginMm: 0.7,
     maxModuleMm: 0.25,
+    minModuleMm: 0.19,
+    quietModules: 10,
+  },
+  '40x30': {
+    id: '40x30',
+    label: '40 × 30 mm (Medium Roll)',
+    widthMm: 40,
+    heightMm: 30,
+    printableWidthMm: 36,
+    topMarginMm: 1.5,
+    textHeightMm: 8.5,
+    barGapMm: 1.5,
+    barHeightMm: 14,
+    bottomTextMarginMm: 1.5,
+    maxModuleMm: 0.25,
+    minModuleMm: 0.19,
+    quietModules: 10,
+  },
+  '60x40': {
+    id: '60x40',
+    label: '60 × 40 mm (Large Roll)',
+    widthMm: 60,
+    heightMm: 40,
+    printableWidthMm: 56,
+    topMarginMm: 2,
+    textHeightMm: 12,
+    barGapMm: 2,
+    barHeightMm: 18,
+    bottomTextMarginMm: 2.5,
+    maxModuleMm: 0.3,
     minModuleMm: 0.19,
     quietModules: 10,
   },

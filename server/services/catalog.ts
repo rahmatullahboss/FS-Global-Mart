@@ -176,13 +176,21 @@ export async function hydrateProductsByIds(
 
   const [prodRows, varRows, mediaRows, tierRows, catRows, subRows, reviewRows] = await Promise.all([
     db.select().from(products).where(inArray(products.id, productIds)),
-    db.select().from(productVariants).where(inArray(productVariants.productId, productIds)),
+    db
+      .select()
+      .from(productVariants)
+      .where(inArray(productVariants.productId, productIds))
+      .orderBy(asc(productVariants.label), asc(productVariants.id)),
     db
       .select()
       .from(productMedia)
       .where(inArray(productMedia.productId, productIds))
       .orderBy(asc(productMedia.sortOrder)),
-    db.select().from(comboTiers).where(inArray(comboTiers.productId, productIds)),
+    db
+      .select()
+      .from(comboTiers)
+      .where(inArray(comboTiers.productId, productIds))
+      .orderBy(asc(comboTiers.qty)),
     db.select().from(categories),
     db.select().from(subcategories),
     includeReviews
@@ -191,6 +199,7 @@ export async function hydrateProductsByIds(
           .from(productReviews)
           .where(inArray(productReviews.productId, productIds))
           .orderBy(desc(productReviews.createdAt))
+          .limit(50)
       : Promise.resolve([]),
   ]);
 

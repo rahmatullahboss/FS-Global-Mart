@@ -6,6 +6,7 @@ import { getAllowedOrigins, getEnv } from './config/env';
 import { getDb } from './db/client';
 import { getRequestContext } from './runtime/context';
 import { globalErrorHandler, notFoundHandler } from './middleware/errorHandler';
+import { setPrivateNoStore } from './middleware/cache';
 import { attachSeoRoutes, catalogRouter } from './routes/catalog';
 import { checkoutRouter } from './routes/checkout';
 import { accountRouter } from './routes/account';
@@ -45,6 +46,7 @@ export function createApp(): express.Express {
   // Live health probe (PostgreSQL connectivity + runtime/integration readiness)
   app.get('/api/v1/health', async (_req, res, next) => {
     try {
+      setPrivateNoStore(res);
       const env = getEnv();
       const ctx = getRequestContext();
       const db = getDb();
@@ -85,13 +87,17 @@ export function createApp(): express.Express {
       if (!obj) {
         return res.status(404).json({ error: { code: 'MEDIA_NOT_FOUND', message: 'Media not found' } });
       }
+      const cacheControl =
+        obj.httpMetadata?.cacheControl || 'public, max-age=31536000, immutable';
+      res.setHeader('Cache-Control', cacheControl);
+      if (obj.httpEtag) {
+        res.setHeader('ETag', obj.httpEtag);
+        if (req.headers['if-none-match'] === obj.httpEtag) {
+          return res.status(304).end();
+        }
+      }
       const buf = Buffer.from(await obj.arrayBuffer());
       res.setHeader('Content-Type', obj.httpMetadata?.contentType || 'application/octet-stream');
-      res.setHeader(
-        'Cache-Control',
-        obj.httpMetadata?.cacheControl || 'public, max-age=31536000, immutable'
-      );
-      if (obj.httpEtag) res.setHeader('ETag', obj.httpEtag);
       return res.send(buf);
     } catch (err) {
       return next(err);
