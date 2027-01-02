@@ -867,37 +867,67 @@ export function AccountPage({
                 )}
               </div>
 
-              <form onSubmit={handleAddAddress} className="bg-white rounded-2xl border border-[#E4EBF0] p-6 space-y-3 text-xs">
+              <form onSubmit={handleAddAddress} className="bg-white rounded-2xl border border-[#E4EBF0] p-5 sm:p-6 mb-4 space-y-3.5 text-xs">
                 <h2 className="text-base font-bold text-[#11222B]">
                   {t(locale, 'Add New Address', 'নতুন ঠিকানা যোগ করুন')}
                 </h2>
                 <div className="grid sm:grid-cols-3 gap-3">
-                  <input value={addrLabel} onChange={(e) => setAddrLabel(e.target.value)} placeholder="Label (Home/Office)" className="h-10 px-3 rounded-lg border border-[#D5DFE6]" />
-                  <input required value={addrName} onChange={(e) => setAddrName(e.target.value)} placeholder="Recipient name" className="h-10 px-3 rounded-lg border border-[#D5DFE6]" />
-                  <input required value={addrPhone} onChange={(e) => setAddrPhone(e.target.value)} placeholder="01XXXXXXXXX" className="h-10 px-3 rounded-lg border border-[#D5DFE6] font-mono" />
+                  <div className="space-y-1">
+                    <label className="font-semibold text-[#425560]">
+                      {t(locale, 'Label', 'লেবেল')}
+                    </label>
+                    <input value={addrLabel} onChange={(e) => setAddrLabel(e.target.value)} placeholder="Home / Office" className="w-full h-10 px-3 rounded-lg border border-[#D5DFE6]" />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-semibold text-[#425560]">
+                      {t(locale, 'Recipient Name', 'প্রাপকের নাম')}
+                    </label>
+                    <input required value={addrName} onChange={(e) => setAddrName(e.target.value)} placeholder="Recipient name" className="w-full h-10 px-3 rounded-lg border border-[#D5DFE6]" />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-semibold text-[#425560]">
+                      {t(locale, 'Mobile Number', 'মোবাইল নম্বর')}
+                    </label>
+                    <input required type="tel" value={addrPhone} onChange={(e) => setAddrPhone(e.target.value)} placeholder="01XXXXXXXXX" className="w-full h-10 px-3 rounded-lg border border-[#D5DFE6] font-mono" />
+                  </div>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <select
-                    value={addrDistrict}
-                    onChange={(e) => {
-                      setAddrDistrict(e.target.value);
-                      const d = sortedDistricts.find((x) => x.district === e.target.value);
-                      if (d?.upazilas[0]) setAddrUpazila(d.upazilas[0]);
-                    }}
-                    className="w-full min-w-0 max-w-full h-10 px-3 rounded-lg border border-[#D5DFE6] bg-white"
-                  >
-                    {sortedDistricts.map((d) => (
-                      <option key={d.district} value={d.district}>{d.district}</option>
-                    ))}
-                  </select>
-                  <select value={addrUpazila} onChange={(e) => setAddrUpazila(e.target.value)} className="w-full min-w-0 max-w-full h-10 px-3 rounded-lg border border-[#D5DFE6] bg-white">
-                    {distObj.upazilas.map((u) => (
-                      <option key={u} value={u}>{u}</option>
-                    ))}
-                  </select>
+                  <div className="space-y-1">
+                    <label className="font-semibold text-[#425560]">
+                      {t(locale, 'District', 'জেলা')}
+                    </label>
+                    <select
+                      value={addrDistrict}
+                      onChange={(e) => {
+                        setAddrDistrict(e.target.value);
+                        const d = sortedDistricts.find((x) => x.district === e.target.value);
+                        if (d?.upazilas[0]) setAddrUpazila(d.upazilas[0]);
+                      }}
+                      className="w-full min-w-0 max-w-full h-10 px-3 rounded-lg border border-[#D5DFE6] bg-white"
+                    >
+                      {sortedDistricts.map((d) => (
+                        <option key={d.district} value={d.district}>{d.district}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-semibold text-[#425560]">
+                      {t(locale, 'Area / Upazila', 'এলাকা / উপজেলা')}
+                    </label>
+                    <select value={addrUpazila} onChange={(e) => setAddrUpazila(e.target.value)} className="w-full min-w-0 max-w-full h-10 px-3 rounded-lg border border-[#D5DFE6] bg-white">
+                      {distObj.upazilas.map((u) => (
+                        <option key={u} value={u}>{u}</option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
-                <input required value={addrText} onChange={(e) => setAddrText(e.target.value)} placeholder="House, Road, Flat, Landmark" className="w-full h-10 px-3 rounded-lg border border-[#D5DFE6]" />
-                <button type="submit" disabled={addrBusy} className="px-5 py-2.5 rounded-lg bg-[#06718B] text-white font-semibold hover:bg-[#055A70] disabled:opacity-50">
+                <div className="space-y-1">
+                  <label className="font-semibold text-[#425560]">
+                    {t(locale, 'Full Street Address', 'বিস্তারিত ঠিকানা')}
+                  </label>
+                  <input required value={addrText} onChange={(e) => setAddrText(e.target.value)} placeholder="House, Road, Flat, Landmark" className="w-full h-10 px-3 rounded-lg border border-[#D5DFE6]" />
+                </div>
+                <button type="submit" disabled={addrBusy} className="w-full sm:w-auto px-5 py-2.5 rounded-lg bg-[#06718B] text-white font-semibold hover:bg-[#055A70] disabled:opacity-50">
                   {addrBusy ? t(locale, 'Saving...', 'সংরক্ষণ হচ্ছে...') : t(locale, 'Save Address', 'ঠিকানা সেভ করুন')}
                 </button>
                 {addrMsg && (

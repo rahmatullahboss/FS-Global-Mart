@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import { Minus, Plus, ShoppingBag, Trash2, X, ArrowRight, Truck } from 'lucide-react';
+import { computeComboDiscountForQty } from '../shared/bd';
 import type { CartItem, Locale as Lang } from '../shared/types';
 
 interface CartDrawerProps {
@@ -42,11 +43,25 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   if (!open) return null;
 
   const subtotal = items.reduce((sum, item) => sum + item.unitPriceBdt * item.qty, 0);
-  const comboSavings = items.reduce((sum, item) => sum + (item.comboDiscountBdt || 0), 0);
+  const comboSavings = items.reduce(
+    (sum, item) =>
+      sum +
+      (item.comboTiers
+        ? computeComboDiscountForQty(item.comboTiers, item.qty).comboDiscountBdt
+        : (item.comboDiscountBdt || 0)),
+    0
+  );
   const netSubtotal = Math.max(0, subtotal - comboSavings);
-  const freeRemaining = Math.max(0, freeDeliveryMinBdt - netSubtotal);
+  const hasFreeDeliveryItem = items.some(
+    (item) =>
+      Boolean(item.freeDelivery) ||
+      Boolean(computeComboDiscountForQty(item.comboTiers, item.qty).freeDelivery)
+  );
+  const freeRemaining = hasFreeDeliveryItem ? 0 : Math.max(0, freeDeliveryMinBdt - netSubtotal);
   const progressPct =
-    freeDeliveryMinBdt > 0 ? Math.min(100, Math.round((netSubtotal / freeDeliveryMinBdt) * 100)) : 100;
+    hasFreeDeliveryItem || freeDeliveryMinBdt <= 0
+      ? 100
+      : Math.min(100, Math.round((netSubtotal / freeDeliveryMinBdt) * 100));
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end no-print" role="dialog" aria-modal="true">

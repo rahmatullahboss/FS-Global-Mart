@@ -5,10 +5,12 @@ import { parseProductQuery } from '../server/routes/catalog';
 import { parseRoute } from '../src/lib/router';
 import { t } from '../src/lib/i18n';
 import {
+  calculateOrderPricing,
   computeComboDiscountForQty,
   validateAndNormalizeBdPhone,
 } from '../src/shared/bd';
-import type { ComboTier } from '../src/shared/types';
+import { DEFAULT_STORE_SETTINGS } from '../src/shared/settings';
+import type { CartItem, ComboTier } from '../src/shared/types';
 
 describe('Storefront Hardening — Query Parsing, Routing, Cart Combo Math & i18n', () => {
   test('parseProductQuery accepts canonical ShopPage params', () => {
@@ -100,6 +102,68 @@ describe('Storefront Hardening — Query Parsing, Routing, Cart Combo Math & i18
     // Adding beyond stock cap stays clamped at stockCap
     const cappedQty = Math.min(stockCap, combinedQty + 5);
     assert.equal(cappedQty, 4);
+  });
+
+  test('calculateOrderPricing honors combo-tier freeDelivery dynamically on qty increase and decrease', () => {
+    const tiers: ComboTier[] = [
+      { id: 't1', qty: 1, titleEn: '1 Pair', titleBn: '১ জোড়া', discountBdt: 0 },
+      { id: 't2', qty: 2, titleEn: '2 Pairs', titleBn: '২ জোড়া', discountBdt: 250, freeDelivery: true },
+    ];
+    const baseItem: CartItem = {
+      productId: 'p1',
+      productSlug: 'airknit-runner',
+      titleEn: 'AirKnit Urban Runner',
+      titleBn: 'এয়ারনিট রানার',
+      variantId: 'v1',
+      variantLabel: 'EU 40',
+      visualPreset: 'sneaker',
+      unitPriceBdt: 1680,
+      costPriceBdt: 1100,
+      qty: 2,
+      weightGrams: 700,
+      freeDelivery: false,
+      comboTiers: tiers,
+    };
+
+    const twoPairs = calculateOrderPricing({
+      items: [baseItem],
+      zone: 'inside_dhaka',
+      district: 'Barguna',
+      paymentMethod: 'cod',
+      settings: {
+        ...DEFAULT_STORE_SETTINGS,
+        delivery: {
+          ...DEFAULT_STORE_SETTINGS.delivery,
+          freeDeliveryEnabled: false,
+          ownDeliveryEnabled: true,
+          ownDeliveryDistricts: ['Barguna'],
+          ownDeliveryFeeBdt: 30,
+        },
+      },
+    });
+    assert.equal(twoPairs.comboDiscountBdt, 250);
+    assert.equal(twoPairs.deliveryFeeBdt, 0);
+    assert.equal(twoPairs.totalBdt, 3110);
+
+    const onePair = calculateOrderPricing({
+      items: [{ ...baseItem, qty: 1 }],
+      zone: 'inside_dhaka',
+      district: 'Barguna',
+      paymentMethod: 'cod',
+      settings: {
+        ...DEFAULT_STORE_SETTINGS,
+        delivery: {
+          ...DEFAULT_STORE_SETTINGS.delivery,
+          freeDeliveryEnabled: false,
+          ownDeliveryEnabled: true,
+          ownDeliveryDistricts: ['Barguna'],
+          ownDeliveryFeeBdt: 30,
+        },
+      },
+    });
+    assert.equal(onePair.comboDiscountBdt, 0);
+    assert.equal(onePair.deliveryFeeBdt, 30);
+    assert.equal(onePair.totalBdt, 1710);
   });
 
   test('BD phone validation handles 013-019 prefixes and rejects invalid numbers', () => {

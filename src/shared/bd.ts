@@ -241,9 +241,12 @@ export function calculateOrderPricing(params: {
 
   for (const item of params.items) {
     subtotalBdt += item.unitPriceBdt * item.qty;
-    comboDiscountBdt += item.comboDiscountBdt ?? 0;
+    const comboEval = item.comboTiers
+      ? computeComboDiscountForQty(item.comboTiers, item.qty)
+      : null;
+    comboDiscountBdt += comboEval ? comboEval.comboDiscountBdt : (item.comboDiscountBdt ?? 0);
     totalWeightGrams += item.weightGrams * item.qty;
-    if (item.freeDelivery) hasFreeDeliveryFlag = true;
+    if (item.freeDelivery || comboEval?.freeDelivery) hasFreeDeliveryFlag = true;
   }
 
   const normalizedCoupon = params.couponCode?.trim().toUpperCase() ?? '';

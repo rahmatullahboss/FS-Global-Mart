@@ -4,6 +4,7 @@ import { trackInitiateCheckout } from '../lib/analytics';
 import { apiFetch } from '../lib/clientStore';
 import {
   calculateOrderPricing,
+  computeComboDiscountForQty,
   formatBdt,
   validateAndNormalizeBdPhone,
 } from '../shared/bd';
@@ -178,11 +179,26 @@ export function CheckoutPage({
   const effectiveMethod: PaymentMethod = enabledMethods.some((m) => m.id === paymentMethod)
     ? paymentMethod
     : defaultMethod;
+  const hasFreeDeliveryItem = activeItems.some(
+    (i) => Boolean(i.freeDelivery) || Boolean(computeComboDiscountForQty(i.comboTiers, i.qty).freeDelivery)
+  );
+  const netItemsSubtotal = Math.max(
+    0,
+    activeItems.reduce(
+      (sum, i) =>
+        sum +
+        i.unitPriceBdt * i.qty -
+        (i.comboTiers
+          ? computeComboDiscountForQty(i.comboTiers, i.qty).comboDiscountBdt
+          : (i.comboDiscountBdt ?? 0)),
+      0
+    )
+  );
   const resolvedRate = resolveDeliveryRate({
     district,
     weightKg: Math.max(0.1, activeItems.reduce((sum, i) => sum + i.weightGrams * i.qty, 0) / 1000),
-    subtotalBdt: activeItems.reduce((sum, i) => sum + i.unitPriceBdt * i.qty, 0),
-    freeDeliveryFlag: activeItems.some((i) => i.freeDelivery),
+    subtotalBdt: netItemsSubtotal,
+    freeDeliveryFlag: hasFreeDeliveryItem,
     settings,
   });
 
@@ -263,7 +279,10 @@ export function CheckoutPage({
 
       void apiFetch('/api/v1/risk-check', {
         method: 'POST',
-        body: JSON.stringify({ phone: parsed.local, orderTotalBdt: pricing.subtotalBdt }),
+        body: JSON.stringify({
+          phone: parsed.local,
+          orderTotalBdt: Math.max(0, pricing.subtotalBdt - pricing.comboDiscountBdt - pricing.couponDiscountBdt),
+        }),
       })
         .then((r) => r.json() as Promise<ApiEnvelope<RiskAssessment>>)
         .then((json) => {
@@ -320,8 +339,8 @@ export function CheckoutPage({
               <span className="text-[#5A6D78]">{locale === 'bn' ? 'মোবাইল' : 'Mobile'}</span>
               <span className="font-mono">{confirmedOrder.phone}</span>
             </div>
-            <div className="flex justify-between">
-              <span className="text-[#5A6D78]">{locale === 'bn' ? 'ডেলিভারি ঠিকানা' : 'Delivery Address'}</span>
+            <div className="flex justify-between gap-4">
+              <span className="text-[#5A6D78] shrink-0">{locale === 'bn' ? 'ডেলিভারি ঠিকানা' : 'Delivery Address'}</span>
               <span className="text-right max-w-[260px]">
                 {confirmedOrder.address}, {confirmedOrder.upazila}, {confirmedOrder.district}
               </span>
@@ -711,17 +730,24 @@ export function CheckoutPage({
                 </button>
               ))}
             </div>
-            {(effectiveMethod === 'bkash' || effectiveMethod === 'nagad' || effectiveMethod === 'partial_cod') && (
+            {(effectiveMethod === 'bkash' ||
+              effectiveMethod === 'nagad' ||
+              effectiveMethod === 'partial_cod' ||
+              (settings.payments.codRiskCheckEnabled && Boolean(risk?.requirePartialAdvance))) && (
               <div className="p-3.5 rounded-xl bg-[#F4F8FA] border border-[#DCE5EB] text-xs text-[#2B3E48] space-y-2.5">
                 {settings.payments.bkashMerchantNumber &&
-                  (effectiveMethod === 'bkash' || effectiveMethod === 'partial_cod') && (
+                  (effectiveMethod === 'bkash' ||
+                    effectiveMethod === 'partial_cod' ||
+                    Boolean(risk?.requirePartialAdvance)) && (
                     <div className="break-words">
                       <strong>bKash Number:</strong>{' '}
                       <span className="font-mono">{settings.payments.bkashMerchantNumber}</span>
                     </div>
                   )}
                 {settings.payments.nagadMerchantNumber &&
-                  (effectiveMethod === 'nagad' || effectiveMethod === 'partial_cod') && (
+                  (effectiveMethod === 'nagad' ||
+                    effectiveMethod === 'partial_cod' ||
+                    Boolean(risk?.requirePartialAdvance)) && (
                     <div className="break-words">
                       <strong>Nagad Number:</strong>{' '}
                       <span className="font-mono">{settings.payments.nagadMerchantNumber}</span>

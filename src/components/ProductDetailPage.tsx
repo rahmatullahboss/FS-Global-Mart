@@ -214,7 +214,7 @@ export function ProductDetailPage({
         maxStockQty: variant.stockQty,
         weightGrams: variant.weightGrams,
         availability: product.availability,
-        freeDelivery: Boolean(product.freeDelivery || itemCombo.freeDelivery),
+        freeDelivery: Boolean(product.freeDelivery),
         comboTierId: itemCombo.comboTierId,
         comboDiscountBdt: itemCombo.comboDiscountBdt,
         comboTiers: product.comboTiers,
@@ -416,17 +416,16 @@ export function ProductDetailPage({
                   </span>
                 )}
               </div>
-              <div className="flex flex-wrap items-center gap-3 text-xs text-[#5A6D78]">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[#5A6D78]">
                 <span className="font-semibold text-[#06718B]">
                   {product.availability === 'ready_stock'
                     ? 'Ready Stock · Ships from Dhaka'
                     : 'Pre-Order · 3–5 Days Dispatch'}
                 </span>
                 {isFreeDelivery && (
-                  <>
-                    <span>·</span>
-                    <span className="font-semibold text-emerald-700">Free Delivery Eligible</span>
-                  </>
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200/70 font-semibold text-emerald-700 text-[11px]">
+                    {locale === 'bn' ? 'ফ্রি ডেলিভারি প্রযোজ্য' : 'Free Delivery Eligible'}
+                  </span>
                 )}
               </div>
             </div>

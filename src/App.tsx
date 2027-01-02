@@ -429,24 +429,30 @@ export default function App() {
         const cap = incoming.maxStockQty ?? existing.maxStockQty ?? 99;
         const nextQty = Math.min(cap, existing.qty + incoming.qty);
         const tiers = incoming.comboTiers ?? existing.comboTiers;
+        const combo = tiers ? computeComboDiscountForQty(tiers, nextQty) : null;
         next[idx] = {
           ...existing,
           qty: nextQty,
           maxStockQty: cap,
           comboTiers: tiers,
           selected: true,
-          comboDiscountBdt: tiers
-            ? computeComboDiscountForQty(tiers, nextQty).comboDiscountBdt
+          comboTierId: combo ? combo.comboTierId : incoming.comboTierId ?? existing.comboTierId,
+          comboDiscountBdt: combo
+            ? combo.comboDiscountBdt
             : incoming.comboDiscountBdt ?? existing.comboDiscountBdt ?? 0,
         };
         return next;
       }
       const cap = incoming.maxStockQty ?? 99;
       const safeQty = Math.min(cap, Math.max(1, incoming.qty));
-      const comboDiscountBdt = incoming.comboTiers
-        ? computeComboDiscountForQty(incoming.comboTiers, safeQty).comboDiscountBdt
+      const combo = incoming.comboTiers
+        ? computeComboDiscountForQty(incoming.comboTiers, safeQty)
+        : null;
+      const comboDiscountBdt = combo
+        ? combo.comboDiscountBdt
         : incoming.comboDiscountBdt ?? 0;
-      return [...prev, { ...incoming, qty: safeQty, maxStockQty: cap, comboDiscountBdt, selected: true }];
+      const comboTierId = combo ? combo.comboTierId : incoming.comboTierId;
+      return [...prev, { ...incoming, qty: safeQty, maxStockQty: cap, comboTierId, comboDiscountBdt, selected: true }];
     });
     trackAddToCart(incoming);
     if (goToCheckout) {
@@ -723,8 +729,8 @@ export default function App() {
                 }}
                 placeholder={
                   locale === 'bn'
-                    ? 'পণ্য খুঁজুন (panjabi, ghori, juta)...'
-                    : 'Search Product (juta, ghori, bag, panjabi)...'
+                    ? 'পণ্য খুঁজুন (জুতা, ঘড়ি, ব্যাগ)...'
+                    : 'Search products (juta, ghori, bag)...'
                 }
                 aria-label="Search products"
                 className="w-full h-10 pl-4 pr-10 rounded-full bg-white text-[#11222B] text-sm placeholder:text-[#7B8E99] focus:outline-none focus:ring-2 focus:ring-white/60"
